@@ -20,6 +20,7 @@ type RawIssue = {
   pull_request?: unknown
   repository?: { full_name?: string }
   repository_url?: string
+  milestone?: { due_on?: string | null } | null
 }
 
 type RawRepo = {
@@ -77,7 +78,8 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
       branchKey: `issue-${raw.number}`,
       group: repo,
       repo,
-      labels
+      labels,
+      ...(raw.milestone?.due_on ? { due: raw.milestone.due_on.slice(0, 10) } : {})
     }
   }
 
@@ -126,7 +128,8 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
           description: `#${i.number}`,
           icon: x.labels?.some((l) => /bug/i.test(l)) ? 'bug' : 'file-text',
           ticket: x.key,
-          tags: x.labels ?? []
+          tags: x.labels ?? [],
+          ...(x.due ? { due: x.due } : {})
         }
       })
     if (raw.length >= LIMIT) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })

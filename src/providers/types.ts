@@ -18,6 +18,8 @@ export type Ticket = {
   repo?: string
   /** GitHub only: the issue's labels, which stand in for a status. */
   labels?: string[]
+  /** Due date (YYYY-MM-DD): Jira's due date, GitHub's milestone due date. */
+  due?: string
 }
 
 export type TicketDetail = Ticket & { description: string }
@@ -56,6 +58,8 @@ export type BrowseNode = {
   ticket?: string
   /** Ticket rows: the issue type in Jira, the labels in GitHub, for the panel's type filter. */
   tags?: string[]
+  /** Ticket rows: the due date, for the panel's urgency marks. */
+  due?: string
   /** A row that only informs, such as "showing the newest 100". */
   note?: boolean
 }

@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   Callout,
+  Checkbox,
   Collapsible,
   EmptyState,
   Grid,
@@ -31,6 +32,7 @@ import {
   type PanelContext,
   type TreeItem
 } from 'orca'
+import { dueState, isUrgent, type Due } from './due'
 import { isStep, STEPS, stepFile, type Flow, type StepStatus } from './flow'
 import { translator, type Lang, type T } from './i18n'
 import { stepTitle } from './prompts'
@@ -70,6 +72,8 @@ type ViewFilter = TicketFilter & { type: string }
 const NO_FILTER: ViewFilter = { ...DEFAULT_FILTER, type: '' }
 const filter = atom<ViewFilter>('filter', NO_FILTER, { persist: 'plugin' })
 const quick = atom('')
+const markUrgent = atom('markUrgent', true, { persist: 'plugin' })
+const filterOpen = atom('filterOpen', false)
 
 function serverFilter(): TicketFilter {
   const { assignee, status, sort } = read(filter)
@@ -459,13 +463,35 @@ function TicketList({ s, t }: { s: Setup; t: T }) {
                 title={x.title}
                 description={[x.key, ...(f ? [flowLine(f, t, s.language)] : [x.type, x.status])].filter(Boolean).join(' · ')}
                 onPress={() => openTicket(x.key)}
-              />
+              >
+                <DueBadge due={x.due} t={t} />
+              </ListItem>
             )
           })}
         </List>
       )}
     </Stack>
   )
+}
+
+/** The ticket's due state when it is worth marking and marking is on. */
+function urgency(due: string | undefined): Due | null {
+  if (!read(markUrgent)) return null
+  const d = dueState(due, new Date())
+  return isUrgent(d) ? d : null
+}
+
+function dueText(d: Due, t: T): string {
+  if (d.kind === 'overdue') return d.days === 1 ? t('due.overdue1') : t('due.overdue', { n: d.days })
+  if (d.kind === 'today') return t('due.today')
+  return d.days === 1 ? t('due.tomorrow') : t('due.soon', { n: d.days })
+}
+
+/** Red when overdue or due today, amber when due within a few days. */
+function DueBadge({ due, t }: { due: string | undefined; t: T }) {
+  const d = urgency(due)
+  if (!d) return null
+  return <Badge tone={d.kind === 'soon' ? 'warning' : 'danger'}>{dueText(d, t)}</Badge>
 }
 
 function treeItems(path: string, t: T): TreeItem[] | undefined {
@@ -479,6 +505,8 @@ function treeItems(path: string, t: T): TreeItem[] | undefined {
     const key = `${path}${SEP}${n.id}`
     const item: TreeItem = { key, label: n.label, description: n.description, icon: n.icon }
     if (n.note) return { ...item, disabled: true }
+    const due = urgency(n.due)
+    if (n.ticket && due) return { ...item, icon: 'flag', description: [t(`due.short.${due.kind === 'later' ? 'soon' : due.kind}`), n.description].filter(Boolean).join(' · ') }
     if (n.ticket) return item
     return { ...item, hasChildren: true, children: treeItems(key, t) }
   })
@@ -513,7 +541,9 @@ function SearchResults({ list: all, t }: { list: Ticket[]; t: T }) {
               title={x.title}
               description={[x.key, x.type, x.status].filter(Boolean).join(' · ')}
               onPress={() => openTicket(x.key)}
-            />
+            >
+              <DueBadge due={x.due} t={t} />
+            </ListItem>
           ))}
         </List>
       )}
@@ -538,11 +568,16 @@ function FilterBar({ s, t }: { s: Setup; t: T }) {
   ]
     .filter(Boolean)
     .join(' · ')
+  const open = read(filterOpen)
   const changed = f.assignee !== 'all' || (!github && f.status !== 'open') || f.type !== '' || sort !== 'updated'
   return (
     <Stack gap="xs">
       <Input label={t('filter.quick')} labelHidden type="search" value={read(quick)} placeholder={t('filter.quick')} onChange={(v) => set(quick, v)} />
-      <Collapsible title={t('filter.title')} description={summary}>
+      <Row justify="between" align="center" wrap>
+        <Collapsible title={t('filter.title')} description={summary} open={open} onChange={(v) => set(filterOpen, v)} />
+        <Checkbox label={t('due.mark')} checked={read(markUrgent)} onChange={(v) => set(markUrgent, v)} />
+      </Row>
+      {open && (
         <Stack gap="sm">
           <Grid columns={2} gap="sm">
             <Select
@@ -578,7 +613,7 @@ function FilterBar({ s, t }: { s: Setup; t: T }) {
             </Button>
           )}
         </Stack>
-      </Collapsible>
+      )}
     </Stack>
   )
 }

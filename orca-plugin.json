@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ticket-to-pr",
   "name": "Ardea – Ticket to PR",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Turn a Jira or GitHub ticket into a draft pull request: Claude Code clarifies, specs and implements it in its own workspace, and you confirm every step.",
   "license": "MIT",
   "author": {
@@ -13,7 +13,7 @@
   "icon": "images/icon.png",
   "cover": {
     "path": "images/cover.webp",
-    "alt": "Ardea – Ticket to PR in black and white: from ticket to draft PR, one confirmed step at a time, next to the panel with a spec ready for review."
+    "alt": "Ardea – Ticket to PR: from ticket to draft PR, one confirmed step at a time, in black and white with a yellow accent, next to the panel."
   },
   "screenshots": [
     {

@@ -25,11 +25,12 @@ type RawIssue = {
     status?: { name?: string }
     issuetype?: { name?: string }
     updated?: string
+    duedate?: string | null
     description?: unknown
   }
 }
 
-const FIELDS = 'summary,status,issuetype,updated'
+const FIELDS = 'summary,status,issuetype,updated,duedate'
 /** Rows per level in the ticket browser. */
 const LIMIT = 100
 const OPEN = 'statusCategory != Done'
@@ -130,7 +131,8 @@ export function createJira(o: JiraOptions): TicketSource {
       url: browseUrl(raw.key),
       updated: raw.fields.updated ?? '',
       branchKey: raw.key,
-      group: raw.key.split('-')[0] ?? raw.key
+      group: raw.key.split('-')[0] ?? raw.key,
+      ...(raw.fields.duedate ? { due: raw.fields.duedate } : {})
     }
   }
 
@@ -157,7 +159,8 @@ export function createJira(o: JiraOptions): TicketSource {
         description: x.key,
         icon: /bug/i.test(x.type) ? 'bug' : 'file-text',
         ticket: x.key,
-        tags: x.type ? [x.type] : []
+        tags: x.type ? [x.type] : [],
+        ...(x.due ? { due: x.due } : {})
       }
     })
     if (more(page)) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })
