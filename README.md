@@ -16,7 +16,7 @@ The panel's **Needs you** list and the status bar show which flows wait for you.
 
 Besides **My tickets**, the **Browse** tab lets you navigate every project (by epic) or every board (by sprint and backlog), and search by key or text. A shared filter bar filters by assignee, status and type, filters the shown tickets as you type, and sorts by last update, priority, creation date or board order.
 
-Tickets that are due soon stand out: a red badge for overdue or due today, an amber one for due within three days, and a flag in the browser. The due date is Jira's due date, or the milestone's due date on GitHub. Turn the marks off with **Mark urgent** next to **Filter and sort**.
+Tickets that are due soon stand out: a red badge for overdue or due today, an amber one for due within three days, and a flag in the browser. The due date is Jira's due date, or the milestone's due date on GitHub. Under **Filter and sort**, **Show only urgent** hides everything else, and **Mark urgent** turns the marks off.
 
 | | |
 |---|---|
@@ -96,7 +96,7 @@ orca plugin dev load .
 
 ## Deutsch
 
-Ardea macht aus einem Ticket aus Jira oder GitHub einen Entwurfs-PR. Claude Code klärt die offenen Fragen mit dir, schreibt eine Spezifikation und setzt sie um, jeweils in einem eigenen Arbeitsbereich. Du bestätigst jeden Schritt im Panel. Im Tab **Durchsuchen** navigierst du durch alle Projekte und Epics oder Boards und Sprints; die Filterleiste filtert nach Zuständigkeit, Status, Typ und Text und sortiert nach Änderung, Priorität, Erstelldatum oder Board-Reihenfolge. Fällige Tickets fallen auf: rot, wenn sie überfällig oder heute fällig sind, gelb, wenn sie in den nächsten drei Tagen fällig werden. Ausschalten lässt sich das mit **Dringende markieren**. Panel und Anweisungen an Claude gibt es auf Deutsch: im Panel unter **Optionen → Sprache** oder in den Einstellungen des Plugins.
+Ardea macht aus einem Ticket aus Jira oder GitHub einen Entwurfs-PR. Claude Code klärt die offenen Fragen mit dir, schreibt eine Spezifikation und setzt sie um, jeweils in einem eigenen Arbeitsbereich. Du bestätigst jeden Schritt im Panel. Im Tab **Durchsuchen** navigierst du durch alle Projekte und Epics oder Boards und Sprints; die Filterleiste filtert nach Zuständigkeit, Status, Typ und Text und sortiert nach Änderung, Priorität, Erstelldatum oder Board-Reihenfolge. Fällige Tickets fallen auf: rot, wenn sie überfällig oder heute fällig sind, gelb, wenn sie in den nächsten drei Tagen fällig werden. Unter **Filtern und sortieren** blendet **Nur dringende anzeigen** alle anderen aus, und **Dringende markieren** schaltet die Markierung ab. Panel und Anweisungen an Claude gibt es auf Deutsch: im Panel unter **Optionen → Sprache** oder in den Einstellungen des Plugins.
 
 ## License
 

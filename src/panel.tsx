@@ -67,13 +67,12 @@ const treeSelected = atom('')
 const query = atom('')
 const results = atom<Ticket[] | 'searching' | null>(null)
 
-/** The ticket system filters and sorts; type and quick text filter what is loaded. `type` '' is any. */
-type ViewFilter = TicketFilter & { type: string }
-const NO_FILTER: ViewFilter = { ...DEFAULT_FILTER, type: '' }
+/** The ticket system filters and sorts; type, urgency and quick text filter what is loaded. `type` '' is any. */
+type ViewFilter = TicketFilter & { type: string; urgent?: boolean }
+const NO_FILTER: ViewFilter = { ...DEFAULT_FILTER, type: '', urgent: false }
 const filter = atom<ViewFilter>('filter', NO_FILTER, { persist: 'plugin' })
 const quick = atom('')
 const markUrgent = atom('markUrgent', true, { persist: 'plugin' })
-const filterOpen = atom('filterOpen', false)
 
 function serverFilter(): TicketFilter {
   const { assignee, status, sort } = read(filter)
@@ -83,11 +82,12 @@ function serverFilter(): TicketFilter {
 /** Jira: the issue type; GitHub: the labels. */
 const tagsOf = (x: { labels?: string[]; type?: string; tags?: string[] }) => x.tags ?? x.labels ?? (x.type ? [x.type] : [])
 
-/** Whether a loaded ticket passes the type filter and the quick text. */
-function visible(tags: readonly string[], title: string, key: string): boolean {
-  const type = read(filter).type
+/** Whether a loaded ticket passes the type and urgency filters and the quick text. */
+function visible(tags: readonly string[], title: string, key: string, due: string | undefined): boolean {
+  const { type, urgent } = read(filter)
   const q = read(quick).trim().toLowerCase()
   if (type && !tags.includes(type)) return false
+  if (urgent && !isUrgent(dueState(due, new Date()))) return false
   return !q || title.toLowerCase().includes(q) || key.toLowerCase().includes(q)
 }
 
@@ -433,7 +433,7 @@ function NeedsYouBox({ t, lang }: { t: T; lang: Lang }) {
 
 function TicketList({ s, t }: { s: Setup; t: T }) {
   const all = read(tickets)
-  const list = all?.filter((x) => visible(tagsOf(x), x.title, x.key)) ?? null
+  const list = all?.filter((x) => visible(tagsOf(x), x.title, x.key, x.due)) ?? null
   const byKey = new Map(read(flowState).flows.map((f) => [f.key, f]))
   return (
     <Stack gap="sm">
@@ -499,7 +499,7 @@ function treeItems(path: string, t: T): TreeItem[] | undefined {
   if (!level) return undefined
   if (!Array.isArray(level)) return [{ key: `${path}${SEP}error`, label: t('browse.retry'), description: level.error, icon: 'error' }]
   if (!level.length) return [{ key: `${path}${SEP}empty`, label: t('browse.empty'), icon: 'info', disabled: true }]
-  const shown = level.filter((n) => !n.ticket || visible(n.tags ?? [], n.label, n.ticket))
+  const shown = level.filter((n) => !n.ticket || visible(n.tags ?? [], n.label, n.ticket, n.due))
   if (!shown.some((n) => !n.note)) return [{ key: `${path}${SEP}empty`, label: t('filter.noMatch'), icon: 'filter', disabled: true }]
   return shown.map((n) => {
     const key = `${path}${SEP}${n.id}`
@@ -513,7 +513,7 @@ function treeItems(path: string, t: T): TreeItem[] | undefined {
 }
 
 function SearchResults({ list: all, t }: { list: Ticket[]; t: T }) {
-  const list = all.filter((x) => visible(tagsOf(x), x.title, x.key))
+  const list = all.filter((x) => visible(tagsOf(x), x.title, x.key, x.due))
   const byKey = new Map(read(flowState).flows.map((f) => [f.key, f]))
   return (
     <Stack gap="xs">
@@ -564,56 +564,52 @@ function FilterBar({ s, t }: { s: Setup; t: T }) {
     f.assignee !== 'all' && t(`filter.assignee.${f.assignee}`),
     !github && f.status !== 'open' && t(`filter.status.${f.status}`),
     f.type,
+    f.urgent && t('due.only'),
     t(`sort.${sort}`)
   ]
     .filter(Boolean)
     .join(' · ')
-  const open = read(filterOpen)
-  const changed = f.assignee !== 'all' || (!github && f.status !== 'open') || f.type !== '' || sort !== 'updated'
+  const changed = f.assignee !== 'all' || (!github && f.status !== 'open') || f.type !== '' || f.urgent === true || sort !== 'updated'
   return (
     <Stack gap="xs">
       <Input label={t('filter.quick')} labelHidden type="search" value={read(quick)} placeholder={t('filter.quick')} onChange={(v) => set(quick, v)} />
-      <Row justify="between" align="center" wrap>
-        <Collapsible title={t('filter.title')} description={summary} open={open} onChange={(v) => set(filterOpen, v)} />
-        <Checkbox label={t('due.mark')} checked={read(markUrgent)} onChange={(v) => set(markUrgent, v)} />
-      </Row>
-      {open && (
-        <Stack gap="sm">
-          <Grid columns={2} gap="sm">
+      <Collapsible title={t('filter.title')} description={summary}>
+        <Grid columns={2} gap="sm">
+          <Select
+            label={t('filter.assignee')}
+            value={f.assignee}
+            options={(['all', 'me', 'none'] as const).map((v) => ({ value: v, label: t(`filter.assignee.${v}`) }))}
+            onChange={(v) => changeFilter({ assignee: v === 'me' || v === 'none' ? v : 'all' })}
+          />
+          {!github && (
             <Select
-              label={t('filter.assignee')}
-              value={f.assignee}
-              options={(['all', 'me', 'none'] as const).map((v) => ({ value: v, label: t(`filter.assignee.${v}`) }))}
-              onChange={(v) => changeFilter({ assignee: v === 'me' || v === 'none' ? v : 'all' })}
+              label={t('filter.status')}
+              value={f.status}
+              options={(['open', 'todo', 'progress'] as const).map((v) => ({ value: v, label: t(`filter.status.${v}`) }))}
+              onChange={(v) => changeFilter({ status: v === 'todo' || v === 'progress' ? v : 'open' })}
             />
-            {!github && (
-              <Select
-                label={t('filter.status')}
-                value={f.status}
-                options={(['open', 'todo', 'progress'] as const).map((v) => ({ value: v, label: t(`filter.status.${v}`) }))}
-                onChange={(v) => changeFilter({ status: v === 'todo' || v === 'progress' ? v : 'open' })}
-              />
-            )}
-            <Select
-              label={t(github ? 'filter.label' : 'filter.type')}
-              value={f.type || ANY}
-              options={[{ value: ANY, label: t(github ? 'filter.labelAll' : 'filter.typeAll') }, ...knownTags().map((x) => ({ value: x, label: x }))]}
-              onChange={(v) => changeFilter({ type: v === ANY ? '' : v })}
-            />
-            <Select
-              label={t('filter.sort')}
-              value={sort}
-              options={sorts.map((v) => ({ value: v, label: t(`sort.${v}`) }))}
-              onChange={(v) => changeFilter({ sort: sorts.find((x) => x === v) ?? 'updated' })}
-            />
-          </Grid>
-          {changed && (
-            <Button variant="ghost" size="sm" icon="close" onPress={() => changeFilter(NO_FILTER)}>
-              {t('filter.reset')}
-            </Button>
           )}
-        </Stack>
-      )}
+          <Select
+            label={t(github ? 'filter.label' : 'filter.type')}
+            value={f.type || ANY}
+            options={[{ value: ANY, label: t(github ? 'filter.labelAll' : 'filter.typeAll') }, ...knownTags().map((x) => ({ value: x, label: x }))]}
+            onChange={(v) => changeFilter({ type: v === ANY ? '' : v })}
+          />
+          <Select
+            label={t('filter.sort')}
+            value={sort}
+            options={sorts.map((v) => ({ value: v, label: t(`sort.${v}`) }))}
+            onChange={(v) => changeFilter({ sort: sorts.find((x) => x === v) ?? 'updated' })}
+          />
+        </Grid>
+        <Checkbox label={t('due.onlyLabel')} checked={f.urgent === true} onChange={(v) => changeFilter({ urgent: v })} />
+        <Checkbox label={t('due.mark')} checked={read(markUrgent)} onChange={(v) => set(markUrgent, v)} />
+        {changed && (
+          <Button variant="ghost" size="sm" icon="close" onPress={() => changeFilter(NO_FILTER)}>
+            {t('filter.reset')}
+          </Button>
+        )}
+      </Collapsible>
     </Stack>
   )
 }
