@@ -1,0 +1,16 @@
+{
+  "name": "ticket-to-pr",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "types": "orca plugin types .",
+    "typecheck": "orca plugin types . && tsc -p .",
+    "test": "orca plugin test . --json",
+    "check": "orca plugin check . --json"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^5"
+  }
+}

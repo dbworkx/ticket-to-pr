@@ -1,0 +1,206 @@
+{
+  "manifestVersion": 2,
+  "id": "ticket-to-pr",
+  "name": "Ardea – Ticket to PR",
+  "version": "0.1.0",
+  "description": "Turn a Jira or GitHub ticket into a draft pull request: Claude Code clarifies, specs and implements it in its own workspace, and you confirm every step.",
+  "license": "MIT",
+  "author": {
+    "name": "dbworkx",
+    "url": "https://github.com/dbworkx"
+  },
+  "repository": "https://github.com/dbworkx/ticket-to-pr",
+  "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.webp",
+    "alt": "Ardea – Ticket to PR: from ticket to draft PR, one confirmed step at a time, with the Ardea panel showing a spec ready for review."
+  },
+  "screenshots": [
+    {
+      "path": "images/1-needs.webp",
+      "alt": "Ardea panel listing open tickets, with the tickets that need you (a proposal to review, a question from the agent) on top.",
+      "caption": "See what needs you: proposals and questions come first.",
+      "theme": "dark"
+    },
+    {
+      "path": "images/2-startFlow.webp",
+      "alt": "Ardea panel for a ticket in To Do, with an Orca project picker, a Start flow button and the ticket text.",
+      "caption": "Start a ticket in its own branch and workspace with one click.",
+      "theme": "dark"
+    },
+    {
+      "path": "images/3-confirm.webp",
+      "alt": "A spec written by Claude Code next to the Ardea panel, which asks you to confirm the Spec step before Implement starts.",
+      "caption": "Clarify, Spec, Implement: Claude stops after each step until you confirm.",
+      "theme": "dark"
+    },
+    {
+      "path": "images/4-draftPr.webp",
+      "alt": "A draft pull request linked to its Jira ticket, next to the Ardea panel with all steps confirmed and the ticket In Review.",
+      "caption": "A draft PR with the spec and a summary, linked to the ticket.",
+      "theme": "dark"
+    },
+    {
+      "path": "images/5-connect.webp",
+      "alt": "Ardea setup for Jira Cloud (address, email, API token) and for GitHub Issues, which uses the GitHub CLI.",
+      "caption": "Connect Jira Cloud, Jira Data Center or GitHub Issues.",
+      "theme": "dark"
+    },
+    {
+      "path": "images/6-deutsch.webp",
+      "alt": "The Ardea ticket list and a ticket waiting for confirmation, both in German.",
+      "caption": "English by default, German with one setting.",
+      "theme": "dark"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.290"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "ardea",
+        "title": "Ardea",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.launch.before"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "needs",
+        "text": "Needs you",
+        "icon": "bell",
+        "tone": "accent",
+        "tooltip": "Ardea: steps waiting for you"
+      }
+    ],
+    "settings": [
+      {
+        "key": "source",
+        "title": "Ticket system",
+        "description": "Where your tickets live. The Ardea panel asks for the address and token.",
+        "type": "string",
+        "default": "jira-cloud",
+        "enum": [
+          "jira-cloud",
+          "jira-datacenter",
+          "github"
+        ],
+        "enumLabels": [
+          "Jira Cloud",
+          "Jira Data Center or Server",
+          "GitHub Issues (via the gh CLI)"
+        ]
+      },
+      {
+        "key": "jiraUrl",
+        "title": "Jira address",
+        "description": "For example https://your-company.atlassian.net or https://jira.example.com.",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://your-company.atlassian.net"
+      },
+      {
+        "key": "jql",
+        "title": "My tickets (JQL)",
+        "description": "Jira only: which tickets the panel lists.",
+        "type": "string",
+        "default": "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
+      },
+      {
+        "key": "statusStart",
+        "title": "Status when a flow starts",
+        "description": "Jira: the status Ardea moves the ticket to, if the workflow allows it directly. GitHub: a label that exists in the repo. Several names separated by commas; empty changes nothing.",
+        "type": "string",
+        "default": "In Progress"
+      },
+      {
+        "key": "statusReview",
+        "title": "Status after the draft PR",
+        "description": "Like above, after the draft PR is open. Several names separated by commas; empty changes nothing.",
+        "type": "string",
+        "default": "In Review"
+      },
+      {
+        "key": "permissionMode",
+        "title": "Agent permission mode",
+        "description": "How Claude Code asks for permission in Ardea's runs. Orca's skip-permissions mode never applies there.",
+        "type": "string",
+        "default": "manual",
+        "enum": [
+          "manual",
+          "acceptEdits",
+          "auto",
+          "plan"
+        ],
+        "enumLabels": [
+          "Ask before edits and commands",
+          "Edit files freely, ask before commands",
+          "Claude decides by risk",
+          "Plan only"
+        ]
+      },
+      {
+        "key": "language",
+        "title": "Language",
+        "description": "Language of the panel and of the instructions Ardea gives the agent.",
+        "type": "string",
+        "default": "en",
+        "enum": [
+          "en",
+          "de"
+        ],
+        "enumLabels": [
+          "English",
+          "Deutsch"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    }
+  ]
+}

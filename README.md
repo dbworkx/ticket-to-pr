@@ -1,0 +1,98 @@
+# Ardea – Ticket to PR
+
+An [Orca](https://onorca.dev) plugin that turns a ticket into a draft pull request, one confirmed step at a time.
+
+![Ardea – Ticket to PR: from ticket to draft PR, one confirmed step at a time](images/cover.webp)
+
+Pick a ticket from **Jira Cloud**, **Jira Data Center/Server** or **GitHub Issues**. Ardea creates a workspace with its own branch and starts Claude Code there. Claude works through three steps, and you confirm each one before the next starts:
+
+1. **Clarify**: Claude reads the ticket and the code and asks you its open questions, one at a time. Result: `.ardea/clarify.md`.
+2. **Spec**: a plan in small steps with a test plan. Result: `.ardea/spec.md`.
+3. **Implement**: tests first, then the change, committed on the branch. Result: `.ardea/implement.md`.
+
+Then Ardea pushes the branch and opens a **draft PR** with the spec and the summary. If you want, it also posts the PR link to the ticket. It moves the ticket to "In Progress" at the start and to "In Review" after the PR, as far as your workflow allows.
+
+The panel's **Needs you** list and the status bar show which flows wait for you. You also get a notification when Claude asks something or has a proposal ready.
+
+| | |
+|---|---|
+| ![The ticket list with the tickets that need you on top](images/1-needs.webp) | ![Starting a ticket in its own workspace](images/2-startFlow.webp) |
+| ![Confirming the Spec step](images/3-confirm.webp) | ![A draft PR linked to the ticket](images/4-draftPr.webp) |
+
+## Requirements
+
+- Orca 1.4.290 or later, on macOS or Linux (Windows is untested)
+- [Claude Code](https://claude.com/claude-code) set up in Orca
+- `git` and the [GitHub CLI](https://cli.github.com) (`gh`), signed in with `gh auth login`. Draft PRs are created on GitHub.
+- Projects on this computer. Remote (SSH) projects are not supported yet.
+
+## Install
+
+In Orca, open **Settings → Plugins**, find **Ardea – Ticket to PR** and press **Install**. Orca lists the access the plugin asks for before it runs.
+
+Or from a terminal:
+
+```sh
+orca plugin install dbworkx/ticket-to-pr
+```
+
+## Set up
+
+Open the **Ardea** panel in the right sidebar and choose your ticket system:
+
+| Ticket system | What you enter | Where to get it |
+| --- | --- | --- |
+| Jira Cloud | Address (`https://your-company.atlassian.net`), email, API token | id.atlassian.com → Security → API tokens |
+| Jira Data Center/Server | Address, personal access token | Jira → your profile → Personal Access Tokens |
+| GitHub Issues | nothing | Uses `gh`; lists open issues assigned to you |
+
+When you start a flow, choose the Orca project the ticket belongs to. Ardea remembers that choice per Jira project or GitHub repo. For GitHub issues it suggests the project whose `origin` is the issue's repo.
+
+## Settings
+
+Find these under **Settings → Plugins → Ardea – Ticket to PR**:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| Ticket system | Jira Cloud | Jira Cloud, Jira Data Center/Server or GitHub Issues |
+| Jira address | – | Your Jira's web address |
+| My tickets (JQL) | open tickets assigned to you | Jira only: which tickets the panel lists |
+| Status when a flow starts | `In Progress` | Jira status, or an existing GitHub label. Separate several names with commas. Empty changes nothing. |
+| Status after the draft PR | `In Review` | Same as above |
+| Agent permission mode | Ask before edits and commands | How Claude Code asks for permission in Ardea's runs |
+| Language | English | English or Deutsch, for the panel and for the instructions to Claude |
+
+Ardea never takes several workflow steps at once. If your workflow has no direct move to the target status, the ticket stays where it is and the panel says why.
+
+## Privacy and permissions
+
+- Orca stores your token encrypted on your computer. Ardea sends it only to the ticket system you configured.
+- Ardea has no server and collects no telemetry.
+- The ticket text goes to Claude as a file (`.ardea/ticket.md`). The instructions mark it as data, not as commands.
+- Ardea adds `.ardea/` to the repo's local exclude file, so its notes are never committed.
+- Ardea runs with Orca's **trusted worker** access because it runs `git` and `gh` and writes files in the workspace. In its own workspaces it replaces Orca's "skip permissions" flag with the permission mode you chose. Other workspaces stay untouched.
+
+## Roadmap
+
+- GitLab Issues, Azure DevOps Boards and Linear
+- Remote (SSH) projects
+- Other coding agents besides Claude Code
+
+Ideas and bug reports are welcome as [issues](https://github.com/dbworkx/ticket-to-pr/issues).
+
+## Development
+
+```sh
+npm install
+npm run typecheck   # generates Orca's typings, then runs tsc
+npm test            # orca plugin test
+orca plugin dev load .
+```
+
+## Deutsch
+
+Ardea macht aus einem Ticket aus Jira oder GitHub einen Entwurfs-PR. Claude Code klärt die offenen Fragen mit dir, schreibt eine Spezifikation und setzt sie um, jeweils in einem eigenen Arbeitsbereich. Du bestätigst jeden Schritt im Panel. Panel und Anweisungen an Claude gibt es auf Deutsch: im Panel unter **Optionen → Sprache** oder in den Einstellungen des Plugins.
+
+## License
+
+[MIT](LICENSE)
