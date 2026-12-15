@@ -86,3 +86,101 @@ test('German, and worker errors are shown', async () => {
   assert.match(view.summary().join('\n'), /Jira ist nicht erreichbar/)
   await view.unmount()
 })
+
+test('ticket browser: projects, epics, boards and search open tickets', async () => {
+  const asked: unknown[] = []
+  let webFails = true
+  const host = mockHost({
+    requests: {
+      'setup.get': () => SETUP,
+      'flows.state': () => ({ flows: [], needsYou: [] }),
+      'tickets.list': () => [],
+      'tickets.get': () => ({ ...TICKET, description: '' }),
+      'tickets.projects': () => ({ projects: [{ id: 'p1', name: 'app' }], suggested: 'p1' }),
+      'browse.search': () => [TICKET],
+      'browse.children': (input: unknown) => {
+        asked.push(input)
+        const { mode, parent } = input as { mode: string; parent: string | null }
+        if (mode === 'boards') return [{ id: 'board:scrum:2', label: 'Team board', icon: 'blocks' }]
+        if (parent === null)
+          return [
+            { id: 'project:ABC', label: 'App', description: 'ABC', icon: 'folder' },
+            { id: 'project:WEB', label: 'Web', description: 'WEB', icon: 'folder' }
+          ]
+        if (parent === 'project:WEB' && webFails) {
+          webFails = false
+          throw new Error('Jira answered 500')
+        }
+        if (parent === 'project:ABC') return [{ id: 'epic:ABC-9', label: 'Checkout', description: 'ABC-9', icon: 'layers' }]
+        return [{ id: 'ticket:ABC-1', label: TICKET.title, description: 'ABC-1 · To Do', icon: 'file-text', ticket: 'ABC-1' }]
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  await view.select({ label: 'Tickets' }, 'browse')
+  const tree = { label: 'Ticket browser' }
+  const items = () => JSON.stringify(view.find(tree)?.props.items)
+  assert.match(items(), /"label":"App"/)
+
+  await view.selectItem(tree, 'projects>project:ABC') // a click on a group opens it
+  await view.expand(tree, 'projects>project:ABC>epic:ABC-9')
+  assert.deepEqual(view.expandedOf(tree), ['projects>project:ABC', 'projects>project:ABC>epic:ABC-9'])
+  await view.selectItem(tree, 'projects>project:ABC>epic:ABC-9>ticket:ABC-1')
+  assert.ok(view.find({ text: 'Start flow' }))
+
+  await view.press({ label: 'Back' })
+  assert.equal(view.valueOf({ label: 'Tickets' }), 'browse')
+  assert.deepEqual(view.expandedOf(tree), ['projects>project:ABC', 'projects>project:ABC>epic:ABC-9'])
+
+  await view.selectItem(tree, 'projects>project:WEB')
+  assert.match(items(), /Could not load.*Jira answered 500/)
+  await view.selectItem(tree, 'projects>project:WEB>error')
+  assert.match(items(), /"key":"projects>project:WEB>ticket:ABC-1"/)
+
+  await view.select({ label: 'Structure' }, 'boards')
+  assert.match(items(), /"label":"Team board"/)
+  assert.deepEqual(asked.at(-1), { mode: 'boards', parent: null, filter: { assignee: 'all', status: 'open', sort: 'updated' } })
+
+  await view.type({ label: 'Search tickets' }, 'ABC-1', { submit: true })
+  await view.press({ label: 'Make the button blue' })
+  assert.ok(view.find({ text: 'Start flow' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('filter bar: the ticket system filters and sorts, type and quick text filter what is loaded', async () => {
+  const lists: unknown[] = []
+  const BUG = { ...TICKET, key: 'ABC-2', title: 'Crash on save', type: 'Bug' }
+  const host = mockHost({
+    requests: {
+      'setup.get': () => SETUP,
+      'flows.state': () => ({ flows: [], needsYou: [] }),
+      'tickets.list': (input: unknown) => {
+        lists.push(input)
+        return [TICKET, BUG]
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ label: 'Make the button blue' }))
+  await view.toggle({ type: 'Collapsible', label: 'Filter and sort' })
+  await view.select({ label: 'Assignee' }, 'none')
+  await view.select({ label: 'Sort' }, 'priority')
+  assert.deepEqual(lists.at(-1), { filter: { assignee: 'none', status: 'open', sort: 'priority' } })
+
+  const loads = lists.length
+  await view.select({ label: 'Type' }, 'Bug')
+  assert.equal(lists.length, loads) // the type filters what is loaded
+  assert.equal(view.find({ label: 'Make the button blue' }), null)
+  assert.ok(view.find({ label: 'Crash on save' }))
+
+  await view.type({ label: 'Filter shown tickets by title or key' }, 'zzz')
+  assert.ok(view.find({ text: 'No matching tickets' }))
+  await view.type({ label: 'Filter shown tickets by title or key' }, 'abc-2', { replace: true })
+  assert.ok(view.find({ label: 'Crash on save' }))
+
+  await view.press({ text: 'Reset filters' })
+  assert.deepEqual(lists.at(-1), { filter: { assignee: 'all', status: 'open', sort: 'updated' } })
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})

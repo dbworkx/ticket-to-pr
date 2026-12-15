@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ticket-to-pr",
   "name": "Ardea – Ticket to PR",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn a Jira or GitHub ticket into a draft pull request: Claude Code clarifies, specs and implements it in its own workspace, and you confirm every step.",
   "license": "MIT",
   "author": {
@@ -13,12 +13,12 @@
   "icon": "images/icon.png",
   "cover": {
     "path": "images/cover.webp",
-    "alt": "Ardea – Ticket to PR: from ticket to draft PR, one confirmed step at a time, with the Ardea panel showing a spec ready for review."
+    "alt": "Ardea – Ticket to PR in black and white: from ticket to draft PR, one confirmed step at a time, next to the panel with a spec ready for review."
   },
   "screenshots": [
     {
       "path": "images/1-needs.webp",
-      "alt": "Ardea panel listing open tickets, with the tickets that need you (a proposal to review, a question from the agent) on top.",
+      "alt": "Ardea panel listing open tickets, with the tickets that need you on top and the filter bar above the tabs.",
       "caption": "See what needs you: proposals and questions come first.",
       "theme": "dark"
     },
@@ -41,15 +41,15 @@
       "theme": "dark"
     },
     {
-      "path": "images/5-connect.webp",
-      "alt": "Ardea setup for Jira Cloud (address, email, API token) and for GitHub Issues, which uses the GitHub CLI.",
-      "caption": "Connect Jira Cloud, Jira Data Center or GitHub Issues.",
+      "path": "images/5-browse.webp",
+      "alt": "The ticket browser by project and epic, and by board and sprint, with filters for status and a sort by priority.",
+      "caption": "Browse projects, epics, boards and sprints; filter and sort.",
       "theme": "dark"
     },
     {
-      "path": "images/6-deutsch.webp",
-      "alt": "The Ardea ticket list and a ticket waiting for confirmation, both in German.",
-      "caption": "English by default, German with one setting.",
+      "path": "images/6-connect.webp",
+      "alt": "Ardea setup for Jira Cloud (address, email, API token) and for GitHub Issues, which uses the GitHub CLI.",
+      "caption": "Connect Jira Cloud, Jira Data Center or GitHub Issues.",
       "theme": "dark"
     }
   ],

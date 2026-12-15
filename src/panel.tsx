@@ -1,4 +1,4 @@
-// Ardea's sidebar: "Needs you" on top, then my tickets. Clicking a ticket shows its flow.
+// Ardea's sidebar: "Needs you" on top, then my tickets or the ticket browser. Clicking a ticket shows its flow.
 // No build step: Orca compiles it on load.
 import {
   atom,
@@ -7,6 +7,7 @@ import {
   Callout,
   Collapsible,
   EmptyState,
+  Grid,
   Heading,
   IconButton,
   Input,
@@ -14,6 +15,7 @@ import {
   ListItem,
   Markdown,
   plugin,
+  RadioGroup,
   read,
   Row,
   Select,
@@ -21,15 +23,20 @@ import {
   shell,
   Spinner,
   Stack,
+  Tab,
+  Tabs,
   Text,
+  Tree,
   type IconName,
-  type PanelContext
+  type PanelContext,
+  type TreeItem
 } from 'orca'
 import { isStep, STEPS, stepFile, type Flow, type StepStatus } from './flow'
 import { translator, type Lang, type T } from './i18n'
 import { stepTitle } from './prompts'
 import type { ProjectChoice, Setup, State } from './protocol'
-import type { SourceId, Ticket, TicketDetail } from './providers/types'
+import { DEFAULT_FILTER } from './providers/filter'
+import type { BrowseMode, BrowseNode, SourceId, Ticket, TicketDetail, TicketFilter } from './providers/types'
 
 const SOURCES: readonly SourceId[] = ['jira-cloud', 'jira-datacenter', 'github']
 
@@ -47,6 +54,38 @@ const projects = atom<ProjectChoice | null>(null)
 const projectPick = atom<string | null>(null)
 const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
+
+type TabId = 'mine' | 'browse'
+const tab = atom<TabId>('tab', 'mine', { persist: 'plugin' })
+const browseMode = atom<BrowseMode>('browseMode', 'projects', { persist: 'plugin' })
+/** Loaded tree levels by path: the mode, then node ids joined with SEP. */
+const levels = atom<Record<string, BrowseNode[] | { error: string }>>({})
+const expanded = atom<string[]>([])
+const treeSelected = atom('')
+const query = atom('')
+const results = atom<Ticket[] | 'searching' | null>(null)
+
+/** The ticket system filters and sorts; type and quick text filter what is loaded. `type` '' is any. */
+type ViewFilter = TicketFilter & { type: string }
+const NO_FILTER: ViewFilter = { ...DEFAULT_FILTER, type: '' }
+const filter = atom<ViewFilter>('filter', NO_FILTER, { persist: 'plugin' })
+const quick = atom('')
+
+function serverFilter(): TicketFilter {
+  const { assignee, status, sort } = read(filter)
+  return { assignee, status, sort }
+}
+
+/** Jira: the issue type; GitHub: the labels. */
+const tagsOf = (x: { labels?: string[]; type?: string; tags?: string[] }) => x.tags ?? x.labels ?? (x.type ? [x.type] : [])
+
+/** Whether a loaded ticket passes the type filter and the quick text. */
+function visible(tags: readonly string[], title: string, key: string): boolean {
+  const type = read(filter).type
+  const q = read(quick).trim().toLowerCase()
+  if (type && !tags.includes(type)) return false
+  return !q || title.toLowerCase().includes(q) || key.toLowerCase().includes(q)
+}
 
 type FlowAction = 'flows.confirm' | 'flows.restart' | 'flows.pr' | 'flows.link' | 'flows.forget'
 
@@ -71,7 +110,7 @@ async function loadTickets(): Promise<void> {
   set(tickets, null)
   set(error, null)
   try {
-    set(tickets, await plugin.request('tickets.list', undefined, { timeoutMs: 30_000 }))
+    set(tickets, await plugin.request('tickets.list', { filter: serverFilter() }, { timeoutMs: 30_000 }))
   } catch (e) {
     set(tickets, [])
     set(error, message(e))
@@ -92,6 +131,109 @@ async function openTicket(key: string): Promise<void> {
   }
 }
 
+// ---------- Ticket browser ----------
+
+const SEP = '>'
+const lastId = (path: string) => path.slice(path.lastIndexOf(SEP) + 1)
+const parentPath = (path: string) => path.slice(0, path.lastIndexOf(SEP))
+const loadingLevels = new Set<string>()
+
+async function loadLevel(path: string): Promise<void> {
+  if (read(levels)[path] || loadingLevels.has(path)) return
+  loadingLevels.add(path)
+  const mode: BrowseMode = path.startsWith('boards') ? 'boards' : 'projects'
+  const parent = path.includes(SEP) ? lastId(path) : null
+  try {
+    const nodes = await plugin.request('browse.children', { mode, parent, filter: serverFilter() }, { timeoutMs: 30_000 })
+    set(levels, { ...read(levels), [path]: nodes })
+  } catch (e) {
+    set(levels, { ...read(levels), [path]: { error: message(e) } })
+  } finally {
+    loadingLevels.delete(path)
+  }
+}
+
+function resetBrowser(): void {
+  set(levels, {})
+  set(expanded, [])
+  set(treeSelected, '')
+  set(results, null)
+}
+
+function setExpanded(path: string, open: boolean): void {
+  const rest = read(expanded).filter((k) => k !== path)
+  set(expanded, open ? [...rest, path] : rest)
+  if (open) void loadLevel(path)
+}
+
+/** A click on a ticket opens it; on a group it opens or closes the group; on an error row it retries. */
+function pickNode(path: string): void {
+  const id = lastId(path)
+  if (id.startsWith('ticket:')) {
+    set(treeSelected, path)
+    void openTicket(id.slice('ticket:'.length))
+    return
+  }
+  set(treeSelected, '')
+  if (id === 'error') {
+    const parent = parentPath(path)
+    const { [parent]: _failed, ...rest } = read(levels)
+    set(levels, rest)
+    void loadLevel(parent)
+  } else if (id.includes(':') && !id.startsWith('note:')) {
+    setExpanded(path, !read(expanded).includes(path))
+  }
+}
+
+async function runSearch(): Promise<void> {
+  const q = read(query).trim()
+  if (!q) return set(results, null)
+  set(results, 'searching')
+  set(error, null)
+  try {
+    set(results, await plugin.request('browse.search', { query: q, filter: serverFilter() }, { timeoutMs: 30_000 }))
+  } catch (e) {
+    set(results, [])
+    set(error, message(e))
+  }
+}
+
+/** Loads the current structure's top level and every open group in it. */
+function ensureBrowser(): void {
+  const mode = read(browseMode)
+  void loadLevel(mode)
+  for (const path of read(expanded)) if (path.startsWith(`${mode}${SEP}`)) void loadLevel(path)
+}
+
+function showTab(next: TabId): void {
+  set(tab, next)
+  if (next === 'browse') ensureBrowser()
+}
+
+/** A changed type keeps what is loaded; anything else asks the ticket system again, keeping open groups open. */
+function changeFilter(patch: Partial<ViewFilter>): void {
+  const before = read(filter)
+  const next = { ...before, ...patch }
+  set(filter, next)
+  if (next.assignee === before.assignee && next.status === before.status && next.sort === before.sort) return
+  void loadTickets()
+  set(levels, {})
+  if (read(tab) === 'browse') ensureBrowser()
+  if (Array.isArray(read(results))) void runSearch()
+}
+
+/** Every type (Jira) or label (GitHub) among the loaded tickets. */
+function knownTags(): string[] {
+  const all = new Set<string>()
+  const add = (tags: readonly string[]) => tags.forEach((x) => all.add(x))
+  for (const x of read(tickets) ?? []) add(tagsOf(x))
+  for (const level of Object.values(read(levels))) if (Array.isArray(level)) for (const n of level) add(n.tags ?? [])
+  const found = read(results)
+  if (Array.isArray(found)) for (const x of found) add(tagsOf(x))
+  if (read(filter).type) all.add(read(filter).type)
+  return [...all].sort((a, b) => a.localeCompare(b))
+}
+
 function flowRequest(name: FlowAction, key: string, label: string): Promise<void> {
   return act(label, async () => set(flowState, await plugin.request(name, { key }, { timeoutMs: 120_000 })))
 }
@@ -105,6 +247,7 @@ function applySetup(s: Setup): void {
   set(setupState, s)
   if (!s.ready || wasReady) return
   void loadTickets()
+  if (read(tab) === 'browse') ensureBrowser()
   const key = read(selected)
   if (key) void openTicket(key)
 }
@@ -122,8 +265,13 @@ async function saveSetup(s: Setup): Promise<void> {
     set(draftToken, '')
     set(editing, false)
     set(selected, null)
+    resetBrowser()
+    if (next.source === 'github') set(browseMode, 'projects')
     set(setupState, next)
-    if (next.ready) void loadTickets()
+    if (next.ready) {
+      void loadTickets()
+      if (read(tab) === 'browse') void loadLevel(read(browseMode))
+    }
   })
 }
 
@@ -280,16 +428,21 @@ function NeedsYouBox({ t, lang }: { t: T; lang: Lang }) {
 }
 
 function TicketList({ s, t }: { s: Setup; t: T }) {
-  const list = read(tickets)
+  const all = read(tickets)
+  const list = all?.filter((x) => visible(tagsOf(x), x.title, x.key)) ?? null
   const byKey = new Map(read(flowState).flows.map((f) => [f.key, f]))
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
-        <Heading level={2}>{t('tickets.title')}</Heading>
+        <Text muted size="sm">
+          {t(s.source === 'github' ? 'tickets.subtitleGithub' : 'tickets.subtitleJira')}
+        </Text>
         <IconButton icon="refresh" label={t('tickets.reload')} variant="ghost" size="sm" onPress={loadTickets} />
       </Row>
       {list === null ? (
         <Spinner label={t('tickets.loading')} />
+      ) : list.length === 0 && all?.length ? (
+        <EmptyState icon="filter" title={t('filter.noMatch')} />
       ) : list.length === 0 ? (
         <EmptyState
           icon="check"
@@ -310,6 +463,196 @@ function TicketList({ s, t }: { s: Setup; t: T }) {
             )
           })}
         </List>
+      )}
+    </Stack>
+  )
+}
+
+function treeItems(path: string, t: T): TreeItem[] | undefined {
+  const level = read(levels)[path]
+  if (!level) return undefined
+  if (!Array.isArray(level)) return [{ key: `${path}${SEP}error`, label: t('browse.retry'), description: level.error, icon: 'error' }]
+  if (!level.length) return [{ key: `${path}${SEP}empty`, label: t('browse.empty'), icon: 'info', disabled: true }]
+  const shown = level.filter((n) => !n.ticket || visible(n.tags ?? [], n.label, n.ticket))
+  if (!shown.some((n) => !n.note)) return [{ key: `${path}${SEP}empty`, label: t('filter.noMatch'), icon: 'filter', disabled: true }]
+  return shown.map((n) => {
+    const key = `${path}${SEP}${n.id}`
+    const item: TreeItem = { key, label: n.label, description: n.description, icon: n.icon }
+    if (n.note) return { ...item, disabled: true }
+    if (n.ticket) return item
+    return { ...item, hasChildren: true, children: treeItems(key, t) }
+  })
+}
+
+function SearchResults({ list: all, t }: { list: Ticket[]; t: T }) {
+  const list = all.filter((x) => visible(tagsOf(x), x.title, x.key))
+  const byKey = new Map(read(flowState).flows.map((f) => [f.key, f]))
+  return (
+    <Stack gap="xs">
+      <Row justify="between" align="center">
+        <Heading level={3}>{t('browse.results')}</Heading>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="collapse"
+          onPress={() => {
+            set(query, '')
+            set(results, null)
+          }}
+        >
+          {t('browse.clear')}
+        </Button>
+      </Row>
+      {list.length === 0 ? (
+        <EmptyState icon="search" title={t(all.length ? 'filter.noMatch' : 'browse.noResults')} />
+      ) : (
+        <List label={t('browse.results')}>
+          {list.map((x) => (
+            <ListItem
+              icon={byKey.has(x.key) ? 'activity' : 'file-text'}
+              title={x.title}
+              description={[x.key, x.type, x.status].filter(Boolean).join(' · ')}
+              onPress={() => openTicket(x.key)}
+            />
+          ))}
+        </List>
+      )}
+    </Stack>
+  )
+}
+
+const ANY = '*'
+const SORTS: readonly TicketFilter['sort'][] = ['updated', 'priority', 'created', 'created-asc', 'rank']
+const GITHUB_SORTS: readonly TicketFilter['sort'][] = ['updated', 'created', 'created-asc']
+
+function FilterBar({ s, t }: { s: Setup; t: T }) {
+  const f = read(filter)
+  const github = s.source === 'github'
+  const sorts = github ? GITHUB_SORTS : SORTS
+  const sort = sorts.includes(f.sort) ? f.sort : 'updated'
+  const summary = [
+    f.assignee !== 'all' && t(`filter.assignee.${f.assignee}`),
+    !github && f.status !== 'open' && t(`filter.status.${f.status}`),
+    f.type,
+    t(`sort.${sort}`)
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const changed = f.assignee !== 'all' || (!github && f.status !== 'open') || f.type !== '' || sort !== 'updated'
+  return (
+    <Stack gap="xs">
+      <Input label={t('filter.quick')} labelHidden type="search" value={read(quick)} placeholder={t('filter.quick')} onChange={(v) => set(quick, v)} />
+      <Collapsible title={t('filter.title')} description={summary}>
+        <Stack gap="sm">
+          <Grid columns={2} gap="sm">
+            <Select
+              label={t('filter.assignee')}
+              value={f.assignee}
+              options={(['all', 'me', 'none'] as const).map((v) => ({ value: v, label: t(`filter.assignee.${v}`) }))}
+              onChange={(v) => changeFilter({ assignee: v === 'me' || v === 'none' ? v : 'all' })}
+            />
+            {!github && (
+              <Select
+                label={t('filter.status')}
+                value={f.status}
+                options={(['open', 'todo', 'progress'] as const).map((v) => ({ value: v, label: t(`filter.status.${v}`) }))}
+                onChange={(v) => changeFilter({ status: v === 'todo' || v === 'progress' ? v : 'open' })}
+              />
+            )}
+            <Select
+              label={t(github ? 'filter.label' : 'filter.type')}
+              value={f.type || ANY}
+              options={[{ value: ANY, label: t(github ? 'filter.labelAll' : 'filter.typeAll') }, ...knownTags().map((x) => ({ value: x, label: x }))]}
+              onChange={(v) => changeFilter({ type: v === ANY ? '' : v })}
+            />
+            <Select
+              label={t('filter.sort')}
+              value={sort}
+              options={sorts.map((v) => ({ value: v, label: t(`sort.${v}`) }))}
+              onChange={(v) => changeFilter({ sort: sorts.find((x) => x === v) ?? 'updated' })}
+            />
+          </Grid>
+          {changed && (
+            <Button variant="ghost" size="sm" icon="close" onPress={() => changeFilter(NO_FILTER)}>
+              {t('filter.reset')}
+            </Button>
+          )}
+        </Stack>
+      </Collapsible>
+    </Stack>
+  )
+}
+
+function Browser({ s, t }: { s: Setup; t: T }) {
+  const mode = s.source === 'github' ? 'projects' : read(browseMode)
+  const found = read(results)
+  const items = treeItems(mode, t)
+  return (
+    <Stack gap="sm">
+      <Input
+        label={t('browse.search')}
+        labelHidden
+        type="search"
+        value={read(query)}
+        placeholder={t(s.source === 'github' ? 'browse.searchGithub' : 'browse.searchJira')}
+        onChange={(v) => {
+          set(query, v)
+          if (!v.trim()) set(results, null)
+        }}
+        onSubmit={runSearch}
+      />
+      {found === 'searching' ? (
+        <Spinner label={t('browse.searching')} />
+      ) : found ? (
+        <SearchResults list={found} t={t} />
+      ) : (
+        <Stack gap="xs">
+          <Row justify="between" align="center">
+            {s.source === 'github' ? (
+              <Text muted size="sm">
+                {t('browse.repos')}
+              </Text>
+            ) : (
+              <RadioGroup
+                label={t('browse.mode')}
+                labelHidden
+                orientation="horizontal"
+                value={mode}
+                options={[
+                  { value: 'projects', label: t('browse.projects') },
+                  { value: 'boards', label: t('browse.boards') }
+                ]}
+                onChange={(v) => {
+                  set(browseMode, v === 'boards' ? 'boards' : 'projects')
+                  set(treeSelected, '')
+                  ensureBrowser()
+                }}
+              />
+            )}
+            <IconButton
+              icon="refresh"
+              label={t('browse.reload')}
+              variant="ghost"
+              size="sm"
+              onPress={() => {
+                resetBrowser()
+                void loadLevel(mode)
+              }}
+            />
+          </Row>
+          {items ? (
+            <Tree
+              label={t('browse.title')}
+              items={items}
+              expanded={read(expanded)}
+              selected={read(treeSelected)}
+              onToggle={({ key, expanded: open }) => setExpanded(key, open)}
+              onSelect={({ key }) => pickNode(key)}
+            />
+          ) : (
+            <Spinner label={t('browse.loading')} />
+          )}
+        </Stack>
       )}
     </Stack>
   )
@@ -519,7 +862,15 @@ export default function Panel() {
     <Stack gap="md">
       <NeedsYouBox t={t} lang={s.language} />
       <ErrorBox />
-      <TicketList s={s} t={t} />
+      <FilterBar s={s} t={t} />
+      <Tabs label={t('tabs.label')} value={read(tab)} onChange={(v) => showTab(v === 'browse' ? 'browse' : 'mine')}>
+        <Tab value="mine" label={t('tickets.title')} icon="star">
+          <TicketList s={s} t={t} />
+        </Tab>
+        <Tab value="browse" label={t('tabs.browse')} icon="folder">
+          <Browser s={s} t={t} />
+        </Tab>
+      </Tabs>
       <Options s={s} t={t} />
     </Stack>
   )

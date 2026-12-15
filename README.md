@@ -14,10 +14,13 @@ Then Ardea pushes the branch and opens a **draft PR** with the spec and the summ
 
 The panel's **Needs you** list and the status bar show which flows wait for you. You also get a notification when Claude asks something or has a proposal ready.
 
+Besides **My tickets**, the **Browse** tab lets you navigate every project (by epic) or every board (by sprint and backlog), and search by key or text. A shared filter bar filters by assignee, status and type, filters the shown tickets as you type, and sorts by last update, priority, creation date or board order.
+
 | | |
 |---|---|
 | ![The ticket list with the tickets that need you on top](images/1-needs.webp) | ![Starting a ticket in its own workspace](images/2-startFlow.webp) |
 | ![Confirming the Spec step](images/3-confirm.webp) | ![A draft PR linked to the ticket](images/4-draftPr.webp) |
+| ![The ticket browser by project and by board, with filters](images/5-browse.webp) | ![Setup for Jira Cloud and GitHub Issues](images/6-connect.webp) |
 
 ## Requirements
 
@@ -91,7 +94,7 @@ orca plugin dev load .
 
 ## Deutsch
 
-Ardea macht aus einem Ticket aus Jira oder GitHub einen Entwurfs-PR. Claude Code klärt die offenen Fragen mit dir, schreibt eine Spezifikation und setzt sie um, jeweils in einem eigenen Arbeitsbereich. Du bestätigst jeden Schritt im Panel. Panel und Anweisungen an Claude gibt es auf Deutsch: im Panel unter **Optionen → Sprache** oder in den Einstellungen des Plugins.
+Ardea macht aus einem Ticket aus Jira oder GitHub einen Entwurfs-PR. Claude Code klärt die offenen Fragen mit dir, schreibt eine Spezifikation und setzt sie um, jeweils in einem eigenen Arbeitsbereich. Du bestätigst jeden Schritt im Panel. Im Tab **Durchsuchen** navigierst du durch alle Projekte und Epics oder Boards und Sprints; die Filterleiste filtert nach Zuständigkeit, Status, Typ und Text und sortiert nach Änderung, Priorität, Erstelldatum oder Board-Reihenfolge. Panel und Anweisungen an Claude gibt es auf Deutsch: im Panel unter **Optionen → Sprache** oder in den Einstellungen des Plugins.
 
 ## License
 

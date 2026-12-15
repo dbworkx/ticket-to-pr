@@ -30,8 +30,44 @@ export type StatusChange =
   /** GitHub: no label with a target name exists in the repo. */
   | { kind: 'noLabel'; target: string; repo: string }
 
+/** Filters and order the ticket system applies itself. */
+export type TicketFilter = {
+  assignee: 'all' | 'me' | 'none'
+  /** Jira's status categories; GitHub knows only open issues. */
+  status: 'open' | 'todo' | 'progress'
+  /** Priority and rank are Jira only; GitHub sorts those by last update. */
+  sort: 'updated' | 'priority' | 'created' | 'created-asc' | 'rank'
+}
+
+/** How the ticket browser groups tickets: by project and epic, or by board and sprint. */
+export type BrowseMode = 'projects' | 'boards'
+
+/**
+ * One row in the ticket browser. With `ticket` it is a ticket; otherwise a group whose rows
+ * `children(mode, id)` loads. Ids describe themselves (`project:ABC`, `sprint:7`), so a child
+ * needs no path to its parents.
+ */
+export type BrowseNode = {
+  id: string
+  label: string
+  description?: string
+  icon: 'folder' | 'layers' | 'calendar' | 'blocks' | 'file-text' | 'bug' | 'info'
+  /** Set on ticket rows: the ticket's key. */
+  ticket?: string
+  /** Ticket rows: the issue type in Jira, the labels in GitHub, for the panel's type filter. */
+  tags?: string[]
+  /** A row that only informs, such as "showing the newest 100". */
+  note?: boolean
+}
+
 export interface TicketSource {
-  list(): Promise<Ticket[]>
+  list(filter: TicketFilter): Promise<Ticket[]>
+  /** The structures this system offers; GitHub has only repositories ('projects'). */
+  readonly modes: readonly BrowseMode[]
+  /** The top level with `parent` null. */
+  children(mode: BrowseMode, parent: string | null, filter: TicketFilter): Promise<BrowseNode[]>
+  /** A ticket key opens that ticket; any other text searches titles and descriptions. */
+  search(query: string, filter: TicketFilter): Promise<Ticket[]>
   get(key: string): Promise<TicketDetail>
   /**
    * Moves the ticket to the first target it can reach in one step. `others` are the names of

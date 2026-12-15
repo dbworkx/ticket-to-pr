@@ -23,6 +23,7 @@ import { lang, translator, type Lang, type T } from './i18n'
 import { prBody, prTitle, stepPrompt, stepTitle, ticketFile } from './prompts'
 import type { ProjectChoice, Setup, State } from './protocol'
 import { createGitHub, repoFromRemote } from './providers/github'
+import { normalizeFilter } from './providers/filter'
 import { createJira, normalizeUrl } from './providers/jira'
 import { statusNames } from './providers/status'
 import type { SourceId, Ticket, TicketDetail, TicketSource } from './providers/types'
@@ -277,9 +278,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     return setup()
   })
 
-  orca.panels.handle('tickets.list', async () => (await source(await config())).list())
+  orca.panels.handle('tickets.list', async (input) => (await source(await config())).list(normalizeFilter(input?.filter)))
 
   orca.panels.handle('tickets.get', async ({ key }) => (await source(await config())).get(key))
+
+  orca.panels.handle('browse.children', async ({ mode, parent, filter }) =>
+    (await source(await config())).children(mode === 'boards' ? 'boards' : 'projects', typeof parent === 'string' ? parent : null, normalizeFilter(filter))
+  )
+
+  orca.panels.handle('browse.search', async ({ query, filter }) =>
+    (await source(await config())).search(String(query ?? '').slice(0, 200), normalizeFilter(filter))
+  )
 
   orca.panels.handle('tickets.projects', async ({ key }) => projectChoice(await (await source(await config())).get(key)))
 

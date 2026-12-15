@@ -3,7 +3,7 @@
 import type { T } from '../i18n'
 import { adfToMarkdown, textToAdf } from './adf'
 import { directTransition, isStatus, type Transition } from './status'
-import type { StatusChange, Ticket, TicketDetail, TicketSource } from './types'
+import type { BrowseNode, StatusChange, Ticket, TicketDetail, TicketFilter, TicketSource } from './types'
 
 type Fetch = typeof globalThis.fetch
 
@@ -30,6 +30,53 @@ type RawIssue = {
 }
 
 const FIELDS = 'summary,status,issuetype,updated'
+/** Rows per level in the ticket browser. */
+const LIMIT = 100
+const OPEN = 'statusCategory != Done'
+const NO_SUBTASKS = 'issuetype not in subTaskIssueTypes()'
+const AGILE = '/rest/agile/1.0'
+
+type Page = { issues?: RawIssue[]; total?: number; isLast?: boolean; nextPageToken?: string }
+type RawBoard = { id: number; name?: string; type?: string; location?: { projectKey?: string } }
+
+/** A JQL string literal. */
+export const jqlString = (value: string) => `"${value.replace(/[\\"]/g, '\\$&')}"`
+
+/** Text for `text ~`: Lucene's special characters become spaces, and the last word matches as a prefix. */
+export function jqlText(query: string): string {
+  const words = query.replace(/[+\-&|!(){}[\]^~*?\\:"/]/g, ' ').trim().replace(/\s+/g, ' ')
+  if (!words) return ''
+  return (words.split(' ').at(-1) ?? '').length >= 3 ? `${words}*` : words
+}
+
+const ORDER: Record<TicketFilter['sort'], string> = {
+  updated: 'updated DESC',
+  priority: 'priority DESC, updated DESC',
+  created: 'created DESC',
+  'created-asc': 'created ASC',
+  rank: 'Rank ASC'
+}
+
+/** The filter's JQL conditions. Status categories by id (2 to do, 4 in progress): names differ per language. */
+export function filterClauses(f: TicketFilter): string[] {
+  const c: string[] = []
+  if (f.assignee === 'me') c.push('assignee = currentUser()')
+  if (f.assignee === 'none') c.push('assignee is EMPTY')
+  if (f.status === 'todo') c.push('statusCategory = 2')
+  if (f.status === 'progress') c.push('statusCategory = 4')
+  return c
+}
+
+/** Conditions joined with AND, then the filter's order. */
+export function withFilter(conditions: readonly string[], f: TicketFilter): string {
+  const where = [...conditions, ...filterClauses(f)].filter(Boolean).join(' AND ')
+  return `${where ? `${where} ` : ''}ORDER BY ${ORDER[f.sort]}`
+}
+
+/** The user's JQL without its ORDER BY, which the filter's order replaces. */
+export const withoutOrder = (jql: string) => jql.replace(/\border\s+by\b[\s\S]*$/i, '').trim()
+
+const byName = <X extends { name?: string }>(a: X, b: X) => (a.name ?? '').localeCompare(b.name ?? '')
 
 /** "jira.example.com/" becomes "https://jira.example.com". */
 export function normalizeUrl(url: string): string {
@@ -46,10 +93,10 @@ export function createJira(o: JiraOptions): TicketSource {
   const doFetch = o.fetch ?? globalThis.fetch
   const t = o.t
 
-  async function call<R>(path: string, init?: { method?: string; body?: unknown }): Promise<R> {
+  async function call<R>(path: string, init?: { method?: string; body?: unknown }, prefix = api): Promise<R> {
     let res: Response
     try {
-      res = await doFetch(`${base}${api}${path}`, {
+      res = await doFetch(`${base}${prefix}${path}`, {
         method: init?.method ?? 'GET',
         headers: {
           Authorization: auth,
@@ -65,7 +112,7 @@ export function createJira(o: JiraOptions): TicketSource {
     if (res.status === 401 || res.status === 403) throw new Error(t(cloud ? 'jira.deniedCloud' : 'jira.denied'))
     if (!res.ok) {
       const text = await res.text().catch(() => '')
-      throw new Error(t('jira.failed', { status: res.status, message: jiraMessage(text) }))
+      throw Object.assign(new Error(t('jira.failed', { status: res.status, message: jiraMessage(text) })), { status: res.status })
     }
     // Transitions answer 204 without a body.
     const text = await res.text()
@@ -87,12 +134,162 @@ export function createJira(o: JiraOptions): TicketSource {
     }
   }
 
-  return {
-    async list() {
-      const q = new URLSearchParams({ jql: o.jql, maxResults: '50', fields: FIELDS })
-      // Jira Cloud removed /search in 2025; /search/jql pages with a token instead of an offset.
-      const data = await call<{ issues?: RawIssue[] }>(`${cloud ? '/search/jql' : '/search'}?${q}`)
-      return (data.issues ?? []).map(toTicket)
+  async function search(jql: string, max: number): Promise<Page> {
+    const q = new URLSearchParams({ jql, maxResults: String(max), fields: FIELDS })
+    // Jira Cloud removed /search in 2025; /search/jql pages with a token instead of an offset.
+    return call<Page>(`${cloud ? '/search/jql' : '/search'}?${q}`)
+  }
+
+  /** Board, sprint and backlog tickets from the agile API, in board order. */
+  function agileIssues(path: string, f: TicketFilter): Promise<Page> {
+    const q = new URLSearchParams({ jql: withFilter([OPEN, NO_SUBTASKS], f), maxResults: String(LIMIT), fields: FIELDS })
+    return call<Page>(`${path}?${q}`, undefined, AGILE)
+  }
+
+  const more = (p: Page) => (p.total ?? 0) > (p.issues?.length ?? 0) || p.isLast === false || Boolean(p.nextPageToken)
+
+  function ticketNodes(page: Page): BrowseNode[] {
+    const nodes: BrowseNode[] = (page.issues ?? []).map((raw) => {
+      const x = toTicket(raw)
+      return {
+        id: `ticket:${x.key}`,
+        label: x.title || x.key,
+        description: x.key,
+        icon: /bug/i.test(x.type) ? 'bug' : 'file-text',
+        ticket: x.key,
+        tags: x.type ? [x.type] : []
+      }
+    })
+    if (more(page)) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })
+    return nodes
+  }
+
+  async function projects(): Promise<BrowseNode[]> {
+    let raw: { key: string; name?: string }[] = []
+    if (cloud) {
+      for (let startAt = 0; startAt < 500; startAt += 100) {
+        const page = await call<{ values?: { key: string; name?: string }[]; isLast?: boolean }>(
+          `/project/search?${new URLSearchParams({ startAt: String(startAt), maxResults: '100', orderBy: 'name' })}`
+        )
+        raw.push(...(page.values ?? []))
+        if (page.isLast !== false || !page.values?.length) break
+      }
+    } else {
+      raw = await call<{ key: string; name?: string }[]>('/project')
+    }
+    return raw.sort(byName).map((p) => ({ id: `project:${p.key}`, label: p.name || p.key, description: p.key, icon: 'folder' }))
+  }
+
+  /** Open epics and "Without epic"; a project without epics shows its tickets directly. */
+  async function projectChildren(key: string, f: TicketFilter): Promise<BrowseNode[]> {
+    const project = `project = ${jqlString(key)}`
+    let epics: RawIssue[] = []
+    try {
+      epics = (await search(`${project} AND issuetype = Epic AND ${OPEN} ORDER BY updated DESC`, LIMIT)).issues ?? []
+    } catch {
+      // The project has no epic type; the next search reports real errors.
+    }
+    if (!epics.length) return ticketNodes(await search(withFilter([project, NO_SUBTASKS, OPEN], f), LIMIT))
+    return [
+      ...epics.map((e): BrowseNode => ({ id: `epic:${e.key}`, label: e.fields.summary || e.key, description: e.key, icon: 'layers' })),
+      { id: `noepic:${key}`, label: t('browse.noEpic'), icon: 'folder' }
+    ]
+  }
+
+  // Jira Cloud links epics through `parent`; Data Center through the "Epic Link" field.
+  const epicField = cloud ? 'parent' : '"Epic Link"'
+
+  async function boards(): Promise<BrowseNode[]> {
+    const raw: RawBoard[] = []
+    for (let startAt = 0; startAt < 300; startAt += 50) {
+      const page = await call<{ values?: RawBoard[]; isLast?: boolean }>(`/board?startAt=${startAt}&maxResults=50`, undefined, AGILE)
+      raw.push(...(page.values ?? []))
+      if (page.isLast !== false || !page.values?.length) break
+    }
+    return raw.sort(byName).map((b) => {
+      const scrum = b.type === 'scrum'
+      return {
+        id: `board:${scrum ? 'scrum' : 'kanban'}:${b.id}`,
+        label: b.name || String(b.id),
+        description: [b.location?.projectKey, t(scrum ? 'browse.scrum' : 'browse.kanban')].filter(Boolean).join(' · '),
+        icon: 'blocks'
+      }
+    })
+  }
+
+  /** Scrum: active and future sprints, then the backlog. Kanban: the board's open tickets. */
+  async function boardChildren(type: string, id: string, f: TicketFilter): Promise<BrowseNode[]> {
+    if (type === 'scrum') {
+      try {
+        const data = await call<{ values?: { id: number; name?: string; state?: string }[] }>(
+          `/board/${id}/sprint?state=active,future&maxResults=50`,
+          undefined,
+          AGILE
+        )
+        const sprints = [...(data.values ?? [])].sort((a, b) => Number(b.state === 'active') - Number(a.state === 'active'))
+        return [
+          ...sprints.map((x): BrowseNode => ({
+            id: `sprint:${x.id}`,
+            label: x.name || String(x.id),
+            description: t(x.state === 'active' ? 'browse.active' : 'browse.future'),
+            icon: 'calendar'
+          })),
+          { id: `backlog:${id}`, label: t('browse.backlog'), icon: 'folder' }
+        ]
+      } catch {
+        // The board has sprints switched off; show its tickets.
+      }
+    }
+    return ticketNodes(await agileIssues(`/board/${id}/issue`, f))
+  }
+
+  const source: TicketSource = {
+    modes: ['projects', 'boards'],
+
+    async list(f) {
+      const own = withoutOrder(o.jql)
+      return ((await search(withFilter(own ? [`(${own})`] : [], f), 50)).issues ?? []).map(toTicket)
+    },
+
+    async children(mode, parent, f) {
+      if (parent === null) return mode === 'boards' ? boards() : projects()
+      const at = parent.indexOf(':')
+      const kind = parent.slice(0, at)
+      const value = parent.slice(at + 1)
+      const numeric = (x: string | undefined) => (x && /^\d+$/.test(x) ? x : null)
+      if (kind === 'project') return projectChildren(value, f)
+      if (kind === 'epic') return ticketNodes(await search(withFilter([`${epicField} = ${jqlString(value)}`, OPEN], f), LIMIT))
+      if (kind === 'noepic')
+        return ticketNodes(
+          await search(
+            withFilter([`project = ${jqlString(value)}`, `${epicField} is EMPTY`, 'issuetype != Epic', NO_SUBTASKS, OPEN], f),
+            LIMIT
+          )
+        )
+      if (kind === 'board') {
+        const [type, id] = value.split(':')
+        const n = numeric(id)
+        return n ? boardChildren(type ?? '', n, f) : []
+      }
+      const n = numeric(value)
+      if (kind === 'sprint' && n) return ticketNodes(await agileIssues(`/sprint/${n}/issue`, f))
+      if (kind === 'backlog' && n) return ticketNodes(await agileIssues(`/board/${n}/backlog`, f))
+      return []
+    },
+
+    async search(query, f) {
+      const q = query.trim()
+      if (/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(q)) {
+        try {
+          return [await source.get(q.toUpperCase())]
+        } catch (e) {
+          // Not a ticket (e.g. "UTF-8"): search it as text.
+          if ((e as { status?: number }).status !== 404) throw e
+        }
+      }
+      const text = jqlText(q)
+      if (!text) return []
+      return ((await search(withFilter([`text ~ ${jqlString(text)}`], f), 30)).issues ?? []).map(toTicket)
     },
 
     async get(key): Promise<TicketDetail> {
@@ -119,6 +316,7 @@ export function createJira(o: JiraOptions): TicketSource {
 
     prReference: ({ key, url }) => `Jira: [${key}](${url})`
   }
+  return source
 }
 
 function jiraMessage(text: string): string {

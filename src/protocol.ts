@@ -1,7 +1,7 @@
 // The contract between the panel (src/panel.tsx) and the worker (src/worker.ts).
 import type { Flow, NeedsYou } from './flow'
 import type { Lang } from './i18n'
-import type { SourceId, Ticket, TicketDetail } from './providers/types'
+import type { BrowseMode, BrowseNode, SourceId, Ticket, TicketDetail, TicketFilter } from './providers/types'
 
 export type Setup = {
   source: SourceId
@@ -31,9 +31,13 @@ declare module 'orca' {
     /** Deletes the saved secrets. */
     'setup.disconnect': { output: Setup }
     /** My open tickets. */
-    'tickets.list': { output: Ticket[] }
+    'tickets.list': { input: { filter?: TicketFilter }; output: Ticket[] }
     /** One ticket with its description. */
     'tickets.get': { input: { key: string }; output: TicketDetail }
+    /** One level of the ticket browser; `parent` null is the top level. */
+    'browse.children': { input: { mode: BrowseMode; parent: string | null; filter?: TicketFilter }; output: BrowseNode[] }
+    /** A ticket by its key, or tickets whose text matches. */
+    'browse.search': { input: { query: string; filter?: TicketFilter }; output: Ticket[] }
     /** Orca's Git projects and the one this ticket most likely belongs to. */
     'tickets.projects': { input: { key: string }; output: ProjectChoice }
     'flows.state': { output: State }

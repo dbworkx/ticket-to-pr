@@ -3,7 +3,7 @@
 import type { T } from '../i18n'
 import type { RunResult } from '../system'
 import { isStatus } from './status'
-import type { StatusChange, Ticket, TicketDetail, TicketSource } from './types'
+import type { BrowseNode, StatusChange, Ticket, TicketDetail, TicketFilter, TicketSource } from './types'
 
 /** Runs `gh` with these arguments. */
 export type Gh = (args: string[]) => Promise<RunResult>
@@ -20,6 +20,23 @@ type RawIssue = {
   pull_request?: unknown
   repository?: { full_name?: string }
   repository_url?: string
+}
+
+type RawRepo = {
+  full_name: string
+  private?: boolean
+  archived?: boolean
+  has_issues?: boolean
+  owner?: { login?: string; type?: string }
+}
+
+/** Rows per repository in the ticket browser. */
+const LIMIT = 100
+
+/** GitHub sorts by creation or last update; priority and rank fall back to last update. */
+function sortArgs(f: TicketFilter, directionName: 'direction' | 'order'): string[] {
+  const created = f.sort === 'created' || f.sort === 'created-asc'
+  return ['-f', `sort=${created ? 'created' : 'updated'}`, '-f', `${directionName}=${f.sort === 'created-asc' ? 'asc' : 'desc'}`]
 }
 
 export function parseKey(key: string): { repo: string; number: number } | null {
@@ -70,9 +87,119 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
     return parts
   }
 
-  return {
-    async list() {
-      const raw = await api<RawIssue[]>(['-X', 'GET', '/issues', '-f', 'filter=assigned', '-f', 'state=open', '-f', 'per_page=50'])
+  /** Repositories I own, collaborate on or reach through an organization; most recently pushed first. */
+  async function myRepos(): Promise<RawRepo[]> {
+    const raw = await api<RawRepo[]>([
+      '-X',
+      'GET',
+      '/user/repos',
+      '-f',
+      'sort=pushed',
+      '-f',
+      'per_page=100',
+      '-f',
+      'affiliation=owner,collaborator,organization_member'
+    ])
+    return raw.filter((r) => !r.archived && r.has_issues !== false)
+  }
+
+  async function repoIssues(repo: string, f: TicketFilter): Promise<BrowseNode[]> {
+    const assignee = f.assignee === 'none' ? ['-f', 'assignee=none'] : f.assignee === 'me' ? ['-f', `assignee=${await myLogin()}`] : []
+    const raw = await api<RawIssue[]>([
+      '-X',
+      'GET',
+      `/repos/${repo}/issues`,
+      '-f',
+      'state=open',
+      '-f',
+      `per_page=${LIMIT}`,
+      ...assignee,
+      ...sortArgs(f, 'direction')
+    ])
+    const nodes = raw
+      .filter((i) => !i.pull_request)
+      .map((i): BrowseNode => {
+        const x = toTicket({ ...i, repository: { full_name: repo } })
+        return {
+          id: `ticket:${x.key}`,
+          label: x.title || x.key,
+          description: `#${i.number}`,
+          icon: x.labels?.some((l) => /bug/i.test(l)) ? 'bug' : 'file-text',
+          ticket: x.key,
+          tags: x.labels ?? []
+        }
+      })
+    if (raw.length >= LIMIT) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })
+    return nodes
+  }
+
+  async function myLogin(): Promise<string> {
+    return (await api<{ login: string }>(['/user'])).login
+  }
+
+  const source: TicketSource = {
+    modes: ['projects'],
+
+    async children(_mode, parent, f) {
+      if (parent === null)
+        return (await myRepos()).map((r) => ({
+          id: `repo:${r.full_name}`,
+          label: r.full_name,
+          description: r.private ? t('browse.private') : undefined,
+          icon: 'folder'
+        }))
+      const repo = parent.startsWith('repo:') ? parent.slice(5) : ''
+      return /^[\w.-]+\/[\w.-]+$/.test(repo) ? repoIssues(repo, f) : []
+    },
+
+    /** owner/repo#12 opens the issue; other text searches open issues in the owners of my repositories. */
+    async search(query, f) {
+      const q = query.trim()
+      if (parseKey(q)) {
+        try {
+          return [await source.get(q)]
+        } catch {
+          return []
+        }
+      }
+      const words = q.replace(/[:"]/g, ' ').trim().replace(/\s+/g, ' ')
+      if (!words) return []
+      const owners = new Map<string, string>()
+      for (const r of await myRepos()) if (r.owner?.login) owners.set(r.owner.login, r.owner.type ?? 'User')
+      if (!owners.size) return []
+      const scope = [...owners]
+        .slice(0, 10)
+        .map(([login, type]) => `${type === 'Organization' ? 'org' : 'user'}:${login}`)
+        .join(' ')
+      const assignee = f.assignee === 'me' ? ' assignee:@me' : f.assignee === 'none' ? ' no:assignee' : ''
+      const data = await api<{ items?: RawIssue[] }>([
+        '-X',
+        'GET',
+        '/search/issues',
+        '-f',
+        `q=${words} is:issue is:open${assignee} ${scope}`,
+        '-f',
+        'per_page=30',
+        ...sortArgs(f, 'order')
+      ])
+      return (data.items ?? []).filter((i) => !i.pull_request).map(toTicket)
+    },
+
+    /** Issues assigned to me, so "unassigned" finds none. */
+    async list(f) {
+      if (f.assignee === 'none') return []
+      const raw = await api<RawIssue[]>([
+        '-X',
+        'GET',
+        '/issues',
+        '-f',
+        'filter=assigned',
+        '-f',
+        'state=open',
+        '-f',
+        'per_page=50',
+        ...sortArgs(f, 'direction')
+      ])
       return raw.filter((i) => !i.pull_request).map(toTicket)
     },
 
@@ -106,4 +233,5 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
     // GitHub closes the issue when the PR is merged.
     prReference: ({ key }) => `Closes ${key}`
   }
+  return source
 }
