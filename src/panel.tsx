@@ -3,6 +3,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Checkbox,
@@ -30,6 +31,7 @@ import {
   Tree,
   type IconName,
   type PanelContext,
+  type Tone,
   type TreeItem
 } from 'orca'
 import { dueState, isUrgent, type Due } from './due'
@@ -52,7 +54,7 @@ import { translator, type Lang, type T } from './i18n'
 import { stepTitle } from './prompts'
 import { NO_PROJECT, type ProjectChoice, type Setup, type State } from './protocol'
 import { DEFAULT_FILTER } from './providers/filter'
-import type { BrowseMode, BrowseNode, SourceId, Ticket, TicketDetail, TicketFilter } from './providers/types'
+import type { BrowseMode, BrowseNode, Phase, SourceId, StatusMove, Ticket, TicketDetail, TicketFilter } from './providers/types'
 
 const SOURCES: readonly SourceId[] = ['jira-cloud', 'jira-datacenter', 'github']
 
@@ -66,6 +68,8 @@ const tickets = atom<Ticket[] | null>(null)
 const flowState = atom<State>({ flows: [], needsYou: [] })
 const selected = atom<string | null>('selected', null, { persist: 'plugin' })
 const issue = atom<TicketDetail | null>(null)
+/** Where the open ticket can go; null while loading. */
+const moves = atom<StatusMove[] | null>(null)
 const projects = atom<ProjectChoice | null>(null)
 const projectPick = atom<string | null>(null)
 const depthPick = atom<Depth | null>(null)
@@ -89,6 +93,7 @@ const NO_FILTER: ViewFilter = { ...DEFAULT_FILTER, type: '', urgent: false }
 const filter = atom<ViewFilter>('filter', NO_FILTER, { persist: 'plugin' })
 const quick = atom('')
 const markUrgent = atom('markUrgent', true, { persist: 'plugin' })
+const showStatus = atom('showStatus', true, { persist: 'plugin' })
 
 function serverFilter(): TicketFilter {
   const { assignee, status, sort } = read(filter)
@@ -137,9 +142,15 @@ async function loadTickets(): Promise<void> {
   }
 }
 
+async function loadMoves(key: string): Promise<void> {
+  const m = await plugin.request('tickets.moves', { key }, { timeoutMs: 30_000 }).catch(() => [])
+  if (read(selected) === key) set(moves, m)
+}
+
 async function openTicket(key: string): Promise<void> {
   set(selected, key)
   set(issue, null)
+  set(moves, null)
   set(projects, null)
   set(projectPick, null)
   set(depthPick, null)
@@ -147,6 +158,7 @@ async function openTicket(key: string): Promise<void> {
   set(error, null)
   try {
     set(issue, await plugin.request('tickets.get', { key }))
+    void loadMoves(key)
     if (!read(flowState).flows.some((f) => f.key === key)) set(projects, await plugin.request('tickets.projects', { key }))
   } catch (e) {
     set(error, message(e))
@@ -484,10 +496,10 @@ function TicketList({ s, t }: { s: Setup; t: T }) {
               <ListItem
                 icon={f ? 'activity' : 'file-text'}
                 title={x.title}
-                description={[x.key, ...(f ? [flowLine(f, t, s.language)] : [x.type, x.status]), by(x.reporter, t)].filter(Boolean).join(' · ')}
+                description={[x.key, f ? flowLine(f, t, s.language) : x.type, by(x.reporter, t)].filter(Boolean).join(' · ')}
                 onPress={() => openTicket(x.key)}
               >
-                <DueBadge due={x.due} t={t} />
+                <Badges x={x} t={t} />
               </ListItem>
             )
           })}
@@ -519,6 +531,36 @@ function DueBadge({ due, t }: { due: string | undefined; t: T }) {
   return <Badge tone={d.kind === 'soon' ? 'warning' : 'danger'}>{dueText(d, t)}</Badge>
 }
 
+/**
+ * Orca gives plugins five colours, so statuses get one per stage: Jira's category, with review
+ * and test split from work and cancelled split from done.
+ */
+function statusTone(status: string, phase: Phase | undefined): Tone {
+  if (phase === 'done') return /cancel|verworf|abgebroch|reject|won.?t|duplicate/i.test(status) ? 'danger' : 'success'
+  if (phase === 'progress') return /review|test|abnahme|qa\b|prüf|approv|freigabe|verif/i.test(status) ? 'warning' : 'accent'
+  return 'neutral'
+}
+
+/** The status in a box tinted by its stage, with plain text: Orca's coloured text is too strong. */
+function StatusChip({ status, phase, always }: { status: string; phase?: Phase; always?: boolean }) {
+  if ((!always && !read(showStatus)) || !status) return null
+  const tone = statusTone(status, phase)
+  return (
+    <Box background={tone === 'neutral' ? 'muted' : tone} border={tone === 'neutral' ? true : tone} radius="sm" paddingX="xs" shrink={false}>
+      <Text size="xs">{status}</Text>
+    </Box>
+  )
+}
+
+function Badges({ x, t }: { x: Ticket; t: T }) {
+  return (
+    <Row gap="xs" align="center">
+      <StatusChip status={x.status} phase={x.phase} />
+      <DueBadge due={x.due} t={t} />
+    </Row>
+  )
+}
+
 function treeItems(path: string, t: T): TreeItem[] | undefined {
   const level = read(levels)[path]
   if (!level) return undefined
@@ -528,7 +570,7 @@ function treeItems(path: string, t: T): TreeItem[] | undefined {
   if (!shown.some((n) => !n.note)) return [{ key: `${path}${SEP}empty`, label: t('filter.noMatch'), icon: 'filter', disabled: true }]
   return shown.map((n) => {
     const key = `${path}${SEP}${n.id}`
-    const description = [n.description, by(n.reporter, t)].filter(Boolean).join(' · ') || undefined
+    const description = [n.description, read(showStatus) && n.status, by(n.reporter, t)].filter(Boolean).join(' · ') || undefined
     const item: TreeItem = { key, label: n.label, description, icon: n.icon }
     if (n.note) return { ...item, disabled: true }
     const due = urgency(n.due)
@@ -565,10 +607,10 @@ function SearchResults({ list: all, t }: { list: Ticket[]; t: T }) {
             <ListItem
               icon={byKey.has(x.key) ? 'activity' : 'file-text'}
               title={x.title}
-              description={[x.key, x.type, x.status, by(x.reporter, t)].filter(Boolean).join(' · ')}
+              description={[x.key, x.type, by(x.reporter, t)].filter(Boolean).join(' · ')}
               onPress={() => openTicket(x.key)}
             >
-              <DueBadge due={x.due} t={t} />
+              <Badges x={x} t={t} />
             </ListItem>
           ))}
         </List>
@@ -630,6 +672,7 @@ function FilterBar({ s, t }: { s: Setup; t: T }) {
         </Grid>
         <Checkbox label={t('due.onlyLabel')} checked={f.urgent === true} onChange={(v) => changeFilter({ urgent: v })} />
         <Checkbox label={t('due.mark')} checked={read(markUrgent)} onChange={(v) => set(markUrgent, v)} />
+        <Checkbox label={t('status.show')} checked={read(showStatus)} onChange={(v) => set(showStatus, v)} />
         {changed && (
           <Button variant="ghost" size="sm" icon="close" onPress={() => changeFilter(NO_FILTER)}>
             {t('filter.reset')}
@@ -895,7 +938,7 @@ function Detail({ k, s, t }: { k: string; s: Setup; t: T }) {
       <Row gap="xs" align="center">
         <IconButton icon="collapse" label={t('detail.back')} variant="ghost" size="sm" onPress={() => set(selected, null)} />
         <Heading level={2}>{k}</Heading>
-        {i?.status && <Badge>{i.status}</Badge>}
+        {i?.status && <StatusChip status={i.status} phase={i.phase} always />}
       </Row>
       {title ? <Text weight="medium">{title}</Text> : <Spinner label={t('detail.loading')} />}
       {i?.reporter && (
@@ -903,6 +946,7 @@ function Detail({ k, s, t }: { k: string; s: Setup; t: T }) {
           {t('detail.reporter', { name: i.reporter })}
         </Text>
       )}
+      {i && <StatusPicker k={k} current={i.status} t={t} />}
       <ErrorBox />
       {flow?.error && <Callout tone="warning">{flow.error}</Callout>}
       {flow?.statusHint && (
@@ -937,6 +981,29 @@ function Detail({ k, s, t }: { k: string; s: Setup; t: T }) {
         </Stack>
       </Collapsible>
     </Stack>
+  )
+}
+
+/** Every status the workflow allows from here; the list reloads, so a done ticket leaves it. */
+function StatusPicker({ k, current, t }: { k: string; current: string; t: T }) {
+  const m = read(moves)
+  const options = (m ?? []).filter((x) => x.status.toLowerCase() !== current.toLowerCase())
+  const change = (id: string) =>
+    act(t('busy.status'), async () => {
+      set(issue, await plugin.request('tickets.move', { key: k, id }, { timeoutMs: 30_000 }))
+      set(moves, null)
+      void loadMoves(k)
+      void loadTickets()
+    })
+  return (
+    <Select
+      label={t('detail.status')}
+      value=""
+      placeholder={t(m === null ? 'detail.statusLoading' : options.length ? 'detail.statusPick' : 'detail.statusNone')}
+      options={options.map((x) => ({ value: x.id, label: x.status }))}
+      disabled={!options.length}
+      onChange={change}
+    />
   )
 }
 

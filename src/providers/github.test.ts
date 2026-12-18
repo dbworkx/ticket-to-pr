@@ -81,7 +81,7 @@ test('browser: my repositories, then their open issues without pull requests', a
   const repos = await github.children('projects', null, F)
   assert.deepEqual(repos.map((n) => [n.id, n.description]), [['repo:acme/app', 'private'], ['repo:me/dots', undefined]])
   const issues = await github.children('projects', 'repo:acme/app', F)
-  assert.deepEqual(issues, [{ id: 'ticket:acme/app#12', label: 'Blue button', description: '#12', icon: 'bug', ticket: 'acme/app#12', tags: ['bug', 'In Progress'] }])
+  assert.deepEqual(issues, [{ id: 'ticket:acme/app#12', label: 'Blue button', description: '#12', icon: 'bug', ticket: 'acme/app#12', tags: ['bug', 'In Progress'], status: 'bug, In Progress' }])
   assert.ok(calls.at(-1)!.includes('/repos/acme/app/issues'))
   assert.deepEqual(await github.children('projects', 'repo:acme/app/../x', F), [])
 })

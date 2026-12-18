@@ -3,7 +3,7 @@
 import type { T } from '../i18n'
 import { adfToMarkdown, textToAdf } from './adf'
 import { directTransition, isStatus, type Transition } from './status'
-import type { BrowseNode, StatusChange, Ticket, TicketDetail, TicketFilter, TicketSource } from './types'
+import type { BrowseNode, Phase, StatusChange, Ticket, TicketDetail, TicketFilter, TicketSource } from './types'
 
 type Fetch = typeof globalThis.fetch
 
@@ -22,7 +22,7 @@ type RawIssue = {
   key: string
   fields: {
     summary?: string
-    status?: { name?: string }
+    status?: { name?: string; statusCategory?: { key?: string } }
     issuetype?: { name?: string }
     updated?: string
     duedate?: string | null
@@ -128,6 +128,7 @@ export function createJira(o: JiraOptions): TicketSource {
       key: raw.key,
       title: raw.fields.summary ?? '',
       status: raw.fields.status?.name ?? '',
+      ...phaseOf(raw.fields.status?.statusCategory?.key),
       type: raw.fields.issuetype?.name ?? '',
       url: browseUrl(raw.key),
       updated: raw.fields.updated ?? '',
@@ -163,7 +164,9 @@ export function createJira(o: JiraOptions): TicketSource {
         ticket: x.key,
         tags: x.type ? [x.type] : [],
         ...(x.due ? { due: x.due } : {}),
-        ...(x.reporter ? { reporter: x.reporter } : {})
+        ...(x.reporter ? { reporter: x.reporter } : {}),
+        ...(x.status ? { status: x.status } : {}),
+        ...(x.phase ? { phase: x.phase } : {})
       }
     })
     if (more(page)) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })
@@ -318,6 +321,21 @@ export function createJira(o: JiraOptions): TicketSource {
 
     close: (ticket, targets, others) => source.setStatus(ticket, targets, others),
 
+    async moves(key) {
+      const data = await call<{ transitions?: { id: string; name?: string; to?: { name?: string } }[] }>(`/issue/${encodeURIComponent(key)}/transitions`)
+      const seen = new Set<string>()
+      return (data.transitions ?? []).flatMap((x) => {
+        const status = x.to?.name || x.name || ''
+        if (!status || seen.has(status.toLowerCase())) return []
+        seen.add(status.toLowerCase())
+        return [{ id: String(x.id), status }]
+      })
+    },
+
+    async move(key, id) {
+      await call(`/issue/${encodeURIComponent(key)}/transitions`, { method: 'POST', body: { transition: { id } } })
+    },
+
     async comment(key, text) {
       await call(`/issue/${encodeURIComponent(key)}/comment`, { method: 'POST', body: { body: cloud ? textToAdf(text) : text } })
     },
@@ -325,6 +343,13 @@ export function createJira(o: JiraOptions): TicketSource {
     prReference: ({ key, url }) => `Jira: [${key}](${url})`
   }
   return source
+}
+
+const PHASES: Record<string, Phase> = { new: 'todo', indeterminate: 'progress', done: 'done' }
+
+function phaseOf(category: string | undefined): { phase?: Phase } {
+  const phase = category ? PHASES[category] : undefined
+  return phase ? { phase } : {}
 }
 
 function jiraMessage(text: string): string {

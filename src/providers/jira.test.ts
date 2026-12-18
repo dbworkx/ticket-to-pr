@@ -104,7 +104,7 @@ test('browser by project: Cloud links epics through parent, Data Center through 
 
     const inEpic = await jira.children('projects', 'epic:ABC-9', F)
     assert.equal(jqlOf(calls.at(-1)!.url), `${epicField} = "ABC-9" AND statusCategory != Done ORDER BY updated DESC`)
-    assert.deepEqual(inEpic[0], { id: 'ticket:ABC-1', label: 'Blue button', description: 'ABC-1', icon: 'file-text', ticket: 'ABC-1', tags: ['Story'] })
+    assert.deepEqual(inEpic[0], { id: 'ticket:ABC-1', label: 'Blue button', description: 'ABC-1', icon: 'file-text', ticket: 'ABC-1', tags: ['Story'], status: 'To Do' })
     assert.equal(inEpic.at(-1)?.note, true) // 120 in total, 1 shown
 
     await jira.children('projects', 'noepic:ABC', F)

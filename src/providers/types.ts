@@ -7,6 +7,8 @@ export type Ticket = {
   key: string
   title: string
   status: string
+  /** Jira's status category, for the status badge's colour. */
+  phase?: Phase
   type: string
   url: string
   updated: string
@@ -24,7 +26,12 @@ export type Ticket = {
   reporter?: string
 }
 
+export type Phase = 'todo' | 'progress' | 'done'
+
 export type TicketDetail = Ticket & { description: string }
+
+/** A status the ticket can go to in one step: a Jira transition, or closing or reopening a GitHub issue. */
+export type StatusMove = { id: string; status: string }
 
 export type StatusChange =
   | { kind: 'already'; status: string }
@@ -64,6 +71,9 @@ export type BrowseNode = {
   due?: string
   /** Ticket rows: who created the ticket. */
   reporter?: string
+  /** Ticket rows: the status and its category. */
+  status?: string
+  phase?: Phase
   /** A row that only informs, such as "showing the newest 100". */
   note?: boolean
 }
@@ -84,6 +94,10 @@ export interface TicketSource {
   setStatus(ticket: TicketDetail, targets: readonly string[], others: readonly string[]): Promise<StatusChange>
   /** Done with the ticket: Jira moves it to a target status as setStatus does, GitHub closes the issue. */
   close(ticket: TicketDetail, targets: readonly string[], others: readonly string[]): Promise<StatusChange>
+  /** Where the ticket can go from its current status, each target once. */
+  moves(key: string): Promise<StatusMove[]>
+  /** Takes one of the ids `moves` returned. */
+  move(key: string, id: string): Promise<void>
   comment(key: string, text: string): Promise<void>
   /** The draft PR's first line, linking the ticket. */
   prReference(ticket: { key: string; url: string }): string

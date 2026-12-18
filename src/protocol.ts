@@ -1,7 +1,7 @@
 // The contract between the panel (src/panel.tsx) and the worker (src/worker.ts).
 import type { Depth, Flow, NeedsYou } from './flow'
 import type { Lang } from './i18n'
-import type { BrowseMode, BrowseNode, SourceId, Ticket, TicketDetail, TicketFilter } from './providers/types'
+import type { BrowseMode, BrowseNode, SourceId, StatusMove, Ticket, TicketDetail, TicketFilter } from './providers/types'
 
 export type Setup = {
   source: SourceId
@@ -43,6 +43,10 @@ declare module 'orca' {
     'tickets.list': { input: { filter?: TicketFilter }; output: Ticket[] }
     /** One ticket with its description. */
     'tickets.get': { input: { key: string }; output: TicketDetail }
+    /** The statuses the ticket can go to from where it is. */
+    'tickets.moves': { input: { key: string }; output: StatusMove[] }
+    /** Moves the ticket to one of them; returns it as it is now. */
+    'tickets.move': { input: { key: string; id: string }; output: TicketDetail }
     /** One level of the ticket browser; `parent` null is the top level. */
     'browse.children': { input: { mode: BrowseMode; parent: string | null; filter?: TicketFilter }; output: BrowseNode[] }
     /** A ticket by its key, or tickets whose text matches. */

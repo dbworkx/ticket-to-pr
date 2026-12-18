@@ -132,7 +132,8 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
           ticket: x.key,
           tags: x.labels ?? [],
           ...(x.due ? { due: x.due } : {}),
-          ...(x.reporter ? { reporter: x.reporter } : {})
+          ...(x.reporter ? { reporter: x.reporter } : {}),
+          ...(x.status ? { status: x.status } : {})
         }
       })
     if (raw.length >= LIMIT) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })
@@ -238,6 +239,19 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
       }
       await api(['-X', 'PATCH', `/repos/${repo}/issues/${number}`, '-f', 'state=closed', '-f', 'state_reason=completed'])
       return { kind: 'moved', from: ticket.status, to: 'closed' }
+    },
+
+    async moves(key) {
+      const { repo, number } = keyParts(key)
+      const raw = await api<RawIssue>([`/repos/${repo}/issues/${number}`])
+      return raw.state === 'closed' ? [{ id: 'reopen', status: 'open' }] : [{ id: 'close', status: 'closed' }]
+    },
+
+    async move(key, id) {
+      const { repo, number } = keyParts(key)
+      const state = id === 'close' ? ['state=closed', 'state_reason=completed'] : id === 'reopen' ? ['state=open'] : null
+      if (!state) throw new Error(`Unknown status change: ${id}`)
+      await api(['-X', 'PATCH', `/repos/${repo}/issues/${number}`, ...state.flatMap((x) => ['-f', x])])
     },
 
     async comment(key, text) {

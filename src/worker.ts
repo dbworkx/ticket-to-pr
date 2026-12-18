@@ -437,6 +437,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('tickets.get', async ({ key }) => (await source(await config())).get(key))
 
+  orca.panels.handle('tickets.moves', async ({ key }) => (await source(await config())).moves(String(key)))
+
+  orca.panels.handle('tickets.move', async ({ key, id }) => {
+    const src = await source(await config())
+    await src.move(String(key), String(id))
+    return src.get(String(key))
+  })
+
   orca.panels.handle('browse.children', async ({ mode, parent, filter }) =>
     (await source(await config())).children(mode === 'boards' ? 'boards' : 'projects', typeof parent === 'string' ? parent : null, normalizeFilter(filter))
   )
