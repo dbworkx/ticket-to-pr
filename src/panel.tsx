@@ -30,6 +30,7 @@ import {
   Text,
   Tree,
   type IconName,
+  type BoxProps,
   type PanelContext,
   type Tone,
   type TreeItem
@@ -531,22 +532,19 @@ function DueBadge({ due, t }: { due: string | undefined; t: T }) {
   return <Badge tone={d.kind === 'soon' ? 'warning' : 'danger'}>{dueText(d, t)}</Badge>
 }
 
-/**
- * Orca gives plugins five colours, so statuses get one per stage: Jira's category, with review
- * and test split from work and cancelled split from done.
- */
+/** One colour per Jira category; done is split into done and cancelled. */
 function statusTone(status: string, phase: Phase | undefined): Tone {
   if (phase === 'done') return /cancel|verworf|abgebroch|reject|won.?t|duplicate/i.test(status) ? 'danger' : 'success'
-  if (phase === 'progress') return /review|test|abnahme|qa\b|prüf|approv|freigabe|verif/i.test(status) ? 'warning' : 'accent'
-  return 'neutral'
+  return phase === 'progress' ? 'warning' : 'neutral'
 }
 
-/** The status in a box tinted by its stage, with plain text: Orca's coloured text is too strong. */
+/** The status in a box tinted by its stage, with plain text; to do is a white box. */
 function StatusChip({ status, phase, always }: { status: string; phase?: Phase; always?: boolean }) {
   if ((!always && !read(showStatus)) || !status) return null
   const tone = statusTone(status, phase)
+  const look: Pick<BoxProps, 'background' | 'border'> = tone === 'neutral' ? { background: 'card', border: true } : { background: tone, border: tone }
   return (
-    <Box background={tone === 'neutral' ? 'muted' : tone} border={tone === 'neutral' ? true : tone} radius="sm" paddingX="xs" shrink={false}>
+    <Box {...look} radius="sm" paddingX="xs" shrink={false}>
       <Text size="xs">{status}</Text>
     </Box>
   )
