@@ -209,6 +209,16 @@ export function prTitle(key: string, title: string): string {
 }
 
 /** `spec` null: the flow had no spec step, so the PR has no spec section. */
+/** The implementation part of a PR text Ardea wrote, in either language; else the whole text. */
+export function prImplementation(body: string): string {
+  for (const x of Object.values(TEXTS)) {
+    const mark = `## ${x.pr.implementation}\n`
+    const at = body.indexOf(mark)
+    if (at >= 0) return body.slice(at + mark.length).trim()
+  }
+  return body.trim()
+}
+
 export function prBody(lang: Lang, reference: string, spec: string | null, done: string): string {
   const x = TEXTS[lang].pr
   return [

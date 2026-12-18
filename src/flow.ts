@@ -58,10 +58,16 @@ export type Flow = {
   dir?: string
   steps: Record<StepId, StepState>
   prUrl?: string
+  /** The branch the PR goes into, e.g. main. */
+  prBase?: string
   /** The PR link was written to the ticket. */
   linked?: boolean
+  /** After the merge: what was done is in the ticket, so a retry does not write it twice. */
+  mergeNoted?: boolean
   /** Why the ticket status was not changed, if it was not. */
   statusHint?: string
+  /** The ticket's status before Ardea moved it, so cancelling can move it back. */
+  statusBefore?: string
   error?: string
   createdAt: number
 }

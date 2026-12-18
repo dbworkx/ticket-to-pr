@@ -321,6 +321,8 @@ export function createJira(o: JiraOptions): TicketSource {
 
     close: (ticket, targets, others) => source.setStatus(ticket, targets, others),
 
+    revert: (ticket, before) => source.setStatus(ticket, [before], []),
+
     async moves(key) {
       const data = await call<{ transitions?: { id: string; name?: string; to?: { name?: string } }[] }>(`/issue/${encodeURIComponent(key)}/transitions`)
       const seen = new Set<string>()

@@ -53,7 +53,7 @@ import {
 } from './flow'
 import { translator, type Lang, type T } from './i18n'
 import { stepTitle } from './prompts'
-import { NO_PROJECT, type ProjectChoice, type Setup, type State } from './protocol'
+import { NO_PROJECT, type PrInfo, type ProjectChoice, type Setup, type State } from './protocol'
 import { DEFAULT_FILTER } from './providers/filter'
 import type { BrowseMode, BrowseNode, Phase, SourceId, StatusMove, Ticket, TicketDetail, TicketFilter } from './providers/types'
 
@@ -74,7 +74,12 @@ const moves = atom<StatusMove[] | null>(null)
 const projects = atom<ProjectChoice | null>(null)
 const projectPick = atom<string | null>(null)
 const depthPick = atom<Depth | null>(null)
-const closeComment = atom(false)
+const closeComment = atom(true)
+/** The person pressed Cancel and Ardea asks once more. */
+const cancelAsk = atom(false)
+/** The PR as GitHub sees it, while Ardea asks before merging. */
+const mergeAsk = atom<PrInfo | null>(null)
+const mergeRemove = atom(true)
 const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
 
@@ -113,7 +118,7 @@ function visible(tags: readonly string[], title: string, key: string, due: strin
   return !q || title.toLowerCase().includes(q) || key.toLowerCase().includes(q)
 }
 
-type FlowAction = 'flows.confirm' | 'flows.restart' | 'flows.pr' | 'flows.link' | 'flows.forget'
+type FlowAction = 'flows.confirm' | 'flows.restart' | 'flows.pr' | 'flows.link'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const tr = (): T => translator(read(setupState)?.language ?? 'en')
@@ -155,7 +160,10 @@ async function openTicket(key: string): Promise<void> {
   set(projects, null)
   set(projectPick, null)
   set(depthPick, null)
-  set(closeComment, false)
+  set(closeComment, true)
+  set(cancelAsk, false)
+  set(mergeAsk, null)
+  set(mergeRemove, true)
   set(error, null)
   try {
     set(issue, await plugin.request('tickets.get', { key }))
@@ -844,6 +852,108 @@ function StartBox({ k, t, lang }: { k: string; t: T; lang: Lang }) {
   )
 }
 
+/** A draft PR is open: look at it, or take it into the base branch, which ends the flow. */
+function PrBox({ flow, k, t }: { flow: Flow; k: string; t: T }) {
+  const base = flow.prBase ?? 'main'
+  const n = flow.prUrl?.match(/\/pull\/(\d+)/)?.[1]
+  const ask = () => act(t('merge.checking'), async () => set(mergeAsk, await plugin.request('flows.prInfo', { key: k }, { timeoutMs: 30_000 })))
+  return (
+    <Stack gap="sm">
+      <Callout tone="neutral" icon="info" title={t('prdone.title', { n: n ? `#${n}` : '' })}>
+        {t('prdone.text', { base })}
+      </Callout>
+      <Row gap="xs" wrap>
+        <Button variant="solid" tone="accent" icon="check" onPress={ask}>
+          {t('merge.button', { base })}
+        </Button>
+        <Button variant="outline" icon="open-external" onPress={() => act(t('busy.open'), () => shell.openExternal(flow.prUrl ?? ''))}>
+          {t('done.openPr')}
+        </Button>
+        {!flow.linked && (
+          <Button variant="ghost" icon="link" onPress={() => flowRequest('flows.link', k, t('busy.link'))}>
+            {t('done.link')}
+          </Button>
+        )}
+      </Row>
+    </Stack>
+  )
+}
+
+/** Asks once before merging and says how: GitHub decides the method, Orca removes the workspace. */
+function MergeBox({ flow, k, t }: { flow: Flow; k: string; t: T }) {
+  const info = read(mergeAsk)
+  if (!info) return null
+  const source = read(setupState)?.source === 'github' ? 'GitHub' : 'Jira'
+  const conflict = info.state === 'OPEN' && info.mergeable === 'CONFLICTING'
+  const merge = () =>
+    act(t('busy.merge'), async () => {
+      const r = await plugin.request('flows.merge', { key: k, removeWorkspace: read(mergeRemove) }, { timeoutMs: 180_000 })
+      set(flowState, r.state)
+      set(mergeAsk, null)
+      void loadTickets()
+      if (r.state.flows.some((f) => f.key === k)) return // the ticket is not done yet: the flow says why
+      set(selected, null)
+      if (r.note) set(error, r.note)
+    })
+  const text =
+    info.state === 'MERGED'
+      ? t('merge.already', { key: k, source })
+      : t('merge.text', { base: info.base, method: t(`merge.method.${info.method}`), key: k, source })
+  return (
+    <Callout tone={conflict || info.state === 'CLOSED' ? 'danger' : 'warning'} icon="warning" title={t('merge.title', { base: info.base })}>
+      <Stack gap="sm">
+        <Text size="sm">{conflict ? t('merge.conflict', { base: info.base }) : info.state === 'CLOSED' ? t('merge.closed') : text}</Text>
+        {!conflict && info.state !== 'CLOSED' && (
+          <Checkbox label={t('merge.remove')} checked={read(mergeRemove)} onChange={(v) => set(mergeRemove, v)} />
+        )}
+        <Row gap="xs" wrap>
+          {!conflict && info.state !== 'CLOSED' && (
+            <Button variant="solid" tone="accent" icon="check" onPress={merge}>
+              {t('merge.confirm')}
+            </Button>
+          )}
+          <Button variant="ghost" onPress={() => set(mergeAsk, null)}>
+            {t('merge.keep')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+/** Asks once before cancelling: terminal closed, status back, flow gone; workspace and files stay. */
+function CancelBox({ flow, k, t }: { flow: Flow; k: string; t: T }) {
+  const source = read(setupState)?.source === 'github' ? 'GitHub' : 'Jira'
+  const cancel = () =>
+    act(t('busy.cancel'), async () => {
+      const r = await plugin.request('flows.cancel', { key: k }, { timeoutMs: 60_000 })
+      set(flowState, r.state)
+      void loadTickets()
+      await openTicket(k)
+      if (r.hint) set(error, r.hint)
+    })
+  const text = [
+    t('cancel.text'),
+    flow.statusBefore ? t('cancel.status', { key: k, source, status: flow.statusBefore }) : '',
+    t(flowKind(flow) === 'git' ? 'cancel.keepGit' : 'cancel.keepFolder')
+  ]
+  return (
+    <Callout tone="warning" icon="warning" title={t('cancel.title')}>
+      <Stack gap="sm">
+        <Text size="sm">{text.filter(Boolean).join(' ')}</Text>
+        <Row gap="xs" wrap>
+          <Button variant="solid" tone="danger" icon="close" onPress={cancel}>
+            {t('cancel.confirm')}
+          </Button>
+          <Button variant="ghost" onPress={() => set(cancelAsk, false)}>
+            {t('cancel.keep')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
 /** The end of a flow without Git: look at the result, then close the ticket in one go. */
 function CloseBox({ flow, k, t }: { flow: Flow; k: string; t: T }) {
   const source = read(setupState)?.source === 'github' ? 'GitHub' : 'Jira'
@@ -852,7 +962,7 @@ function CloseBox({ flow, k, t }: { flow: Flow; k: string; t: T }) {
       const state = await plugin.request('flows.close', { key: k, comment: read(closeComment) }, { timeoutMs: 60_000 })
       set(flowState, state)
       if (state.flows.some((f) => f.key === k)) return // not done in the ticket system: the flow says why
-      set(closeComment, false)
+      set(closeComment, true)
       set(selected, null)
       await loadTickets()
     })
@@ -877,19 +987,7 @@ function MainAction({ flow, k, t, lang }: { flow: Flow | undefined; k: string; t
   if (b) return <Spinner label={b} />
   if (!flow) return <StartBox k={k} t={t} lang={lang} />
   if (readyToClose(flow)) return <CloseBox flow={flow} k={k} t={t} />
-  if (flow.position === 'done')
-    return (
-      <Row gap="xs" wrap>
-        <Button variant="solid" tone="accent" icon="open-external" onPress={() => act(t('busy.open'), () => shell.openExternal(flow.prUrl ?? ''))}>
-          {t('done.openPr')}
-        </Button>
-        {!flow.linked && (
-          <Button variant="outline" icon="link" onPress={() => flowRequest('flows.link', k, t('busy.link'))}>
-            {t('done.link')}
-          </Button>
-        )}
-      </Row>
-    )
+  if (flow.position === 'done') return read(mergeAsk) ? <MergeBox flow={flow} k={k} t={t} /> : <PrBox flow={flow} k={k} t={t} />
   if (flow.position === 'pr')
     return (
       <Stack gap="xs">
@@ -933,11 +1031,19 @@ function Detail({ k, s, t }: { k: string; s: Setup; t: T }) {
   const url = i?.url ?? flow?.url
   return (
     <Stack gap="md">
-      <Row gap="xs" align="center">
-        <IconButton icon="collapse" label={t('detail.back')} variant="ghost" size="sm" onPress={() => set(selected, null)} />
-        <Heading level={2}>{k}</Heading>
-        {i?.status && <StatusChip status={i.status} phase={i.phase} always />}
+      <Row justify="between" align="center">
+        <Row gap="xs" align="center">
+          <IconButton icon="collapse" label={t('detail.back')} variant="ghost" size="sm" onPress={() => set(selected, null)} />
+          <Heading level={2}>{k}</Heading>
+          {i?.status && <StatusChip status={i.status} phase={i.phase} always />}
+        </Row>
+        {flow && !read(cancelAsk) && (
+          <Button variant="ghost" size="sm" icon="close" tooltip={t('cancel.tooltip')} onPress={() => set(cancelAsk, true)}>
+            {t('cancel.button')}
+          </Button>
+        )}
       </Row>
+      {flow && read(cancelAsk) && <CancelBox flow={flow} k={k} t={t} />}
       {title ? <Text weight="medium">{title}</Text> : <Spinner label={t('detail.loading')} />}
       {i?.reporter && (
         <Text muted size="sm">
@@ -969,11 +1075,6 @@ function Detail({ k, s, t }: { k: string; s: Setup; t: T }) {
           {flow && isStep(flow.position) && (
             <Button variant="ghost" icon="refresh" onPress={() => flowRequest('flows.restart', k, t('busy.restart'))}>
               {t('detail.restart')}
-            </Button>
-          )}
-          {flow && (
-            <Button variant="ghost" tone="danger" icon="delete" onPress={() => flowRequest('flows.forget', k, t('busy.forget'))}>
-              {t('detail.forget')}
             </Button>
           )}
         </Stack>

@@ -94,6 +94,8 @@ export interface TicketSource {
   setStatus(ticket: TicketDetail, targets: readonly string[], others: readonly string[]): Promise<StatusChange>
   /** Done with the ticket: Jira moves it to a target status as setStatus does, GitHub closes the issue. */
   close(ticket: TicketDetail, targets: readonly string[], others: readonly string[]): Promise<StatusChange>
+  /** Cancelling: back to the status before Ardea's (Jira); GitHub removes Ardea's status labels. */
+  revert(ticket: TicketDetail, before: string, ours: readonly string[]): Promise<StatusChange>
   /** Where the ticket can go from its current status, each target once. */
   moves(key: string): Promise<StatusMove[]>
   /** Takes one of the ids `moves` returned. */

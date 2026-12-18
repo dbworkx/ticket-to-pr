@@ -77,6 +77,9 @@ function host(settings: Record<string, string> = { source: 'jira-cloud', jiraUrl
         truncated: false
       },
       'agent.launch': { terminalId: 't1' },
+      'terminal.focus': { focused: true },
+      'terminal.list': { terminals: [{ id: 't1' }], truncated: false },
+      'terminal.close': { closed: true },
       'statusBar.update': { ok: true },
       'notifications.show': { delivered: true },
       'workspace.open': { opened: true },
@@ -88,8 +91,15 @@ function host(settings: Record<string, string> = { source: 'jira-cloud', jiraUrl
 const flowOf = (s: { flows: Flow[] }) => s.flows[0]
 const ev = (state: 'working' | 'done') => ({ workspaceId: 'w1', paneKey: 'p', terminalId: 't1', state, receivedAt: 1 })
 
-test('Jira Cloud ticket to draft PR', async () => {
-  const { files, commands, comments, transitions } = fakes()
+test('Jira Cloud ticket to draft PR, then into main', async () => {
+  const { files, commands, comments, transitions } = fakes((cmd, args) => {
+    const json = args.join(' ')
+    if (cmd === 'gh' && json.includes('--json baseRefName --jq')) return { code: 0, stdout: 'main\n', stderr: '' }
+    if (cmd === 'gh' && json.includes('state,isDraft,baseRefName,mergeable'))
+      return { code: 0, stdout: JSON.stringify({ state: 'OPEN', isDraft: true, baseRefName: 'main', mergeable: 'MERGEABLE' }), stderr: '' }
+    if (cmd === 'gh' && args[0] === 'api') return { code: 0, stdout: '[false,true,true]', stderr: '' } // squash not allowed
+    return null
+  })
   const h = host()
   const worker = await mountWorker(main, { host: h, events: ['agent.status.changed', 'workspace.removed'], hooks: ['agent.launch.before'] })
 
@@ -159,6 +169,18 @@ test('Jira Cloud ticket to draft PR', async () => {
   assert.equal(flowOf(s).linked, true)
   await assert.rejects(worker.request('flows.link', { key: 'ABC-1' }), /already in the ticket/)
   assert.equal(comments.length, 1)
+  assert.equal(flowOf(s).prBase, 'main')
+
+  // Into main: ready, merged the way the repo allows, ticket done, terminal closed, worktree removed
+  assert.equal((await worker.request('flows.prInfo', { key: 'ABC-1' })).method, 'merge')
+  const merged = await worker.request('flows.merge', { key: 'ABC-1', removeWorkspace: true })
+  assert.deepEqual([merged.state.flows, merged.note], [[], null])
+  assert.ok(commands.includes('gh pr ready https://github.com/o/r/pull/7'))
+  assert.ok(commands.includes('gh pr merge https://github.com/o/r/pull/7 --merge'))
+  assert.ok(commands.some((c) => c.endsWith('worktree rm --worktree path:/wt --delete-branch --json')))
+  assert.deepEqual(transitions, ['21', '31', '41'])
+  assert.match(JSON.stringify(comments[1]), /merged into main.*What was done:.*Content implement/)
+  assert.deepEqual(h.callsOf('terminal.close'), [{ terminalId: 't1' }])
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })

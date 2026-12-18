@@ -30,8 +30,8 @@ import {
   type StepId
 } from './flow'
 import { lang, translator, type Lang, type T } from './i18n'
-import { prBody, prTitle, stepPrompt, stepTitle, ticketFile } from './prompts'
-import { NO_PROJECT, type ProjectChoice, type Setup, type State } from './protocol'
+import { prBody, prImplementation, prTitle, stepPrompt, stepTitle, ticketFile } from './prompts'
+import { NO_PROJECT, type PrInfo, type ProjectChoice, type Setup, type State } from './protocol'
 import { createGitHub, repoFromRemote } from './providers/github'
 import { normalizeFilter } from './providers/filter'
 import { createJira, normalizeUrl } from './providers/jira'
@@ -254,7 +254,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Closes the flow's Claude terminals that are still open; false if one stays open. */
   async function closeTerminals(flow: Flow): Promise<boolean> {
-    const ours = flowPlan(flow).flatMap((id) => flow.steps[id].terminalId ?? [])
+    const ours = [...new Set(flowPlan(flow).flatMap((id) => flow.steps[id].terminalId ?? []))]
     if (!ours.length) return true
     const open = await orca.host.call('terminal.list', { workspaceId: flow.workspaceId }).then(
       (r) => r.terminals.map((x) => x.id),
@@ -504,6 +504,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       flows[key] = flow
       await saveFlows(flows) // before the launch: the hook must already know the workspace
       flows[key] = await syncStatus(await launchStep(flow, plan[0], c), src, ticket, c.statusStart, c.statusReview, t)
+      if (ticket.status) flows[key] = { ...flows[key], statusBefore: ticket.status }
       await saveFlows(flows)
       return broadcast(flows)
     })
@@ -558,11 +559,115 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       if (!url) fail(t('flow.pr', { message: (created.stderr || created.stdout).trim() }))
 
+      const base = await deps.sys.run('gh', ['pr', 'view', url, '--json', 'baseRefName', '--jq', '.baseRefName'], cwd)
       // The PR exists: finish the flow even if the ticket system is unreachable.
-      const done = prCreated(flow, url)
+      const opened = prCreated(flow, url)
+      const done = base.code === 0 && base.stdout.trim() ? { ...opened, prBase: base.stdout.trim() } : opened
       if (!src) return done
       const ticket = await src.get(flow.key).catch(() => null)
       return ticket ? syncStatus(done, src, ticket, c.statusReview, c.statusStart, t) : done
+    })
+  )
+
+  /** Moves the ticket to the done status; the reason when it could not. */
+  async function markDone(src: TicketSource, ticket: TicketDetail, c: Config): Promise<string | null> {
+    const targets = statusNames(c.statusDone)
+    if (!targets.length) return null
+    try {
+      const r = await src.close(ticket, targets, [...statusNames(c.statusStart), ...statusNames(c.statusReview)])
+      if (r.kind === 'moved') orca.log(`${ticket.key}: "${r.from}" → "${r.to}"`)
+      if (r.kind === 'noDirect') return c.t('status.noDirect', { key: ticket.key, current: r.current, target: r.target })
+      return null
+    } catch (e) {
+      return c.t('status.failed', { message: (e as Error).message })
+    }
+  }
+
+  const ghText = (r: { stdout: string; stderr: string }) => (r.stderr || r.stdout).trim().slice(0, 500)
+
+  async function prInfo(flow: Flow, t: T): Promise<PrInfo> {
+    const url = flow.prUrl ?? fail(t('flow.noPr'))
+    const view = await deps.sys.run('gh', ['pr', 'view', url, '--json', 'state,isDraft,baseRefName,mergeable'], homedir())
+    if (view.code !== 0) fail(t('merge.failed', { message: ghText(view) }))
+    const v = JSON.parse(view.stdout) as { state?: string; isDraft?: boolean; baseRefName?: string; mergeable?: string }
+    // The repository decides which merges it allows; take the first of squash, merge, rebase.
+    const repo = url.match(/^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\//)?.[1]
+    const flags = repo
+      ? await deps.sys.run('gh', ['api', `repos/${repo}`, '--jq', '[.allow_squash_merge, .allow_merge_commit, .allow_rebase_merge]'], homedir())
+      : null
+    const [squash, merge] = flags?.code === 0 ? (JSON.parse(flags.stdout) as boolean[]) : [true, true]
+    const state = v.state === 'MERGED' || v.state === 'CLOSED' ? v.state : 'OPEN'
+    return { state, draft: v.isDraft === true, base: v.baseRefName || flow.prBase || 'main', mergeable: v.mergeable ?? 'UNKNOWN', method: squash !== false ? 'squash' : merge !== false ? 'merge' : 'rebase' }
+  }
+
+  /** Removes the worktree and its merged branch through Orca's CLI; the reason when it stays. */
+  async function removeWorkspace(flow: Flow, t: T): Promise<string | null> {
+    let last = ''
+    for (const cli of orcaClis()) {
+      const r = await deps.sys.run(cli, ['worktree', 'rm', '--worktree', `path:${flow.path}`, '--delete-branch', '--json'], homedir(), 60_000)
+      if (r.code === 0) return null
+      last = ghText(r)
+      orca.log(`orca worktree rm (${cli}): ${last}`)
+    }
+    return t('merge.keptWorkspace', { message: last })
+  }
+
+  orca.panels.handle('flows.prInfo', async ({ key }) => {
+    const { t } = await config()
+    return prInfo(getFlow(await loadFlows(), key, t), t)
+  })
+
+  orca.panels.handle('flows.merge', ({ key, removeWorkspace: remove }) =>
+    serial(async () => {
+      const c = await config()
+      const t = c.t
+      const flows = await loadFlows()
+      const flow = getFlow(flows, key, t)
+      if (flowKind(flow) !== 'git' || flow.position !== 'done' || !flow.prUrl) fail(t('flow.noPr'))
+      const url = flow.prUrl
+      const info = await prInfo(flow, t)
+      if (info.state === 'CLOSED') fail(t('merge.closed'))
+      if (info.state === 'OPEN') {
+        if (info.mergeable === 'CONFLICTING') fail(t('merge.conflict', { base: info.base }))
+        if (info.draft) {
+          const ready = await deps.sys.run('gh', ['pr', 'ready', url], homedir())
+          if (ready.code !== 0) fail(t('merge.failed', { message: ghText(ready) }))
+        }
+        const merged = await deps.sys.run('gh', ['pr', 'merge', url, `--${info.method}`], homedir(), 120_000)
+        if (merged.code !== 0) fail(t('merge.failed', { message: ghText(merged) }))
+        orca.log(`${key}: merged into ${info.base} (${info.method})`)
+      }
+
+      // Merged: what was done goes into the ticket once, before the workspace (and its summary) may go.
+      const src = await source(c)
+      let ended: Flow = without(flow, 'error')
+      if (!flow.mergeNoted) {
+        // The summary, or the PR's text when the workspace is already gone.
+        let summary = (await deps.sys.read(join(flow.path, stepFile(flow, 'implement'))).catch(() => '')).trim()
+        if (!summary) {
+          const body = await deps.sys.run('gh', ['pr', 'view', url, '--json', 'body', '--jq', '.body'], homedir())
+          if (body.code === 0) summary = prImplementation(body.stdout)
+        }
+        const cut = summary.length > COMMENT_MAX ? `${summary.slice(0, COMMENT_MAX)}\n…` : summary
+        const head = t('comment.merged', { base: info.base, url })
+        await src.comment(key, [head, cut && `${t('comment.whatWasDone')}\n${cut}`, t('comment.result')].filter(Boolean).join('\n\n'))
+        ended = { ...ended, mergeNoted: true }
+        flows[key] = ended
+        await saveFlows(flows)
+      }
+
+      // The flow ends once the ticket is done; until then it stays and says why.
+      const hint = await markDone(src, await src.get(key), c)
+      if (hint) {
+        flows[key] = { ...ended, statusHint: hint }
+        await saveFlows(flows)
+        return { state: await broadcast(flows), note: null }
+      }
+      const closed = await closeTerminals(flow)
+      delete flows[key]
+      await saveFlows(flows)
+      const note = remove ? (closed ? await removeWorkspace(flow, t) : t('merge.keptWorkspace', { message: t('merge.terminalsOpen') })) : null
+      return { state: await broadcast(flows), note }
     })
   )
 
@@ -584,17 +689,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       // Only a ticket that really is done leaves the list; otherwise the flow stays and says why.
-      let hint: string | null = null
-      const targets = statusNames(c.statusDone)
-      if (targets.length) {
-        try {
-          const r = await src.close(ticket, targets, [...statusNames(c.statusStart), ...statusNames(c.statusReview)])
-          if (r.kind === 'moved') orca.log(`${key}: "${r.from}" → "${r.to}"`)
-          if (r.kind === 'noDirect') hint = t('status.noDirect', { key, current: r.current, target: r.target })
-        } catch (e) {
-          hint = t('status.failed', { message: (e as Error).message })
-        }
-      }
+      const hint = await markDone(src, ticket, c)
       if (hint) {
         flows[key] = { ...without(flow, 'error'), statusHint: hint }
         await saveFlows(flows)
@@ -618,7 +713,30 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('flows.forget', ({ key }) => change(key, async () => null))
+  orca.panels.handle('flows.cancel', ({ key }) =>
+    serial(async () => {
+      const c = await config()
+      const t = c.t
+      const flows = await loadFlows()
+      const flow = getFlow(flows, key, t)
+      let hint: string | null = null
+      if (flow.statusBefore) {
+        try {
+          const src = await source(c)
+          const r = await src.revert(await src.get(key), flow.statusBefore, [...statusNames(c.statusStart), ...statusNames(c.statusReview)])
+          if (r.kind === 'moved') orca.log(`${key}: "${r.from}" → "${r.to}"`)
+          if (r.kind === 'noDirect') hint = t('status.noDirect', { key, current: r.current, target: r.target })
+        } catch (e) {
+          hint = t('status.failed', { message: (e as Error).message })
+        }
+      }
+      const closed = await closeTerminals(flow)
+      delete flows[key]
+      await saveFlows(flows)
+      if (closed) await tidyInbox(flows)
+      return { state: await broadcast(flows), hint }
+    })
+  )
 
   orca.panels.handle('flows.open', async ({ key }) => {
     const flow = getFlow(await loadFlows(), key, (await config()).t)

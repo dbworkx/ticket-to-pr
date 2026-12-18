@@ -18,6 +18,18 @@ export type SetupInput = { source: SourceId; jiraUrl?: string; email?: string; t
 /** The project id for "no project": Ardea's own folder (`inbox`), with one subfolder per ticket. */
 export const NO_PROJECT = 'ardea:none'
 
+export type MergeMethod = 'squash' | 'merge' | 'rebase'
+
+export type PrInfo = {
+  state: 'OPEN' | 'MERGED' | 'CLOSED'
+  draft: boolean
+  base: string
+  /** GitHub's answer: MERGEABLE, CONFLICTING or UNKNOWN while it still checks. */
+  mergeable: string
+  /** The first of squash, merge and rebase the repository allows. */
+  method: MergeMethod
+}
+
 export type ProjectChoice = {
   projects: { id: string; name: string; kind: 'git' | 'folder' }[]
   /** A project id or NO_PROJECT. */
@@ -64,10 +76,14 @@ declare module 'orca' {
     'flows.pr': ByKey
     /** Flows without Git: optionally writes the result to the ticket, moves it to done, closes the agent's terminals and ends the flow. */
     'flows.close': { input: { key: string; comment?: boolean }; output: State }
+    /** The draft PR as GitHub sees it now, and how Ardea would merge it. */
+    'flows.prInfo': { input: { key: string }; output: PrInfo }
+    /** Marks the PR ready, merges it, moves the ticket to done, closes the terminals, ends the flow and optionally removes the workspace. `note` says what stayed. */
+    'flows.merge': { input: { key: string; removeWorkspace?: boolean }; output: { state: State; note: string | null } }
     /** Writes the PR link to the ticket as a comment. */
     'flows.link': ByKey
-    /** Forgets the flow; the workspace stays. */
-    'flows.forget': ByKey
+    /** Closes the flow's terminals, moves the ticket back to its earlier status and ends the flow; workspace and files stay. `hint` says why the status stayed. */
+    'flows.cancel': { input: { key: string }; output: { state: State; hint: string | null } }
     'flows.open': { input: { key: string }; output: { ok: true } }
     'flows.openFile': { input: { key: string; file: string }; output: { ok: true } }
   }

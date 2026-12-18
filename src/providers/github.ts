@@ -241,6 +241,14 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
       return { kind: 'moved', from: ticket.status, to: 'closed' }
     },
 
+    async revert(ticket, _before, ours) {
+      const { repo, number } = keyParts(ticket.key)
+      const old = (ticket.labels ?? []).filter((l) => isStatus(l, ours))
+      if (!old.length) return { kind: 'already', status: ticket.status }
+      for (const l of old) await api(['-X', 'DELETE', `/repos/${repo}/issues/${number}/labels/${encodeURIComponent(l)}`])
+      return { kind: 'moved', from: old.join(', '), to: ticket.status }
+    },
+
     async moves(key) {
       const { repo, number } = keyParts(key)
       const raw = await api<RawIssue>([`/repos/${repo}/issues/${number}`])
