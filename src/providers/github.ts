@@ -21,6 +21,7 @@ type RawIssue = {
   repository?: { full_name?: string }
   repository_url?: string
   milestone?: { due_on?: string | null } | null
+  user?: { login?: string } | null
 }
 
 type RawRepo = {
@@ -79,7 +80,8 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
       group: repo,
       repo,
       labels,
-      ...(raw.milestone?.due_on ? { due: raw.milestone.due_on.slice(0, 10) } : {})
+      ...(raw.milestone?.due_on ? { due: raw.milestone.due_on.slice(0, 10) } : {}),
+      ...(raw.user?.login ? { reporter: raw.user.login } : {})
     }
   }
 
@@ -129,7 +131,8 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
           icon: x.labels?.some((l) => /bug/i.test(l)) ? 'bug' : 'file-text',
           ticket: x.key,
           tags: x.labels ?? [],
-          ...(x.due ? { due: x.due } : {})
+          ...(x.due ? { due: x.due } : {}),
+          ...(x.reporter ? { reporter: x.reporter } : {})
         }
       })
     if (raw.length >= LIMIT) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })
@@ -226,6 +229,15 @@ export function createGitHub(o: { gh: Gh; t: T }): TicketSource {
         await api(['-X', 'DELETE', `/repos/${repo}/issues/${number}/labels/${encodeURIComponent(l)}`]).catch(() => undefined)
       }
       return { kind: 'moved', from: old.join(', ') || ticket.status, to: target }
+    },
+
+    async close(ticket, _targets, others) {
+      const { repo, number } = keyParts(ticket.key)
+      for (const l of (ticket.labels ?? []).filter((l) => isStatus(l, others))) {
+        await api(['-X', 'DELETE', `/repos/${repo}/issues/${number}/labels/${encodeURIComponent(l)}`]).catch(() => undefined)
+      }
+      await api(['-X', 'PATCH', `/repos/${repo}/issues/${number}`, '-f', 'state=closed', '-f', 'state_reason=completed'])
+      return { kind: 'moved', from: ticket.status, to: 'closed' }
     },
 
     async comment(key, text) {

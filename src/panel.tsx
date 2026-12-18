@@ -33,10 +33,24 @@ import {
   type TreeItem
 } from 'orca'
 import { dueState, isUrgent, type Due } from './due'
-import { isStep, STEPS, stepFile, type Flow, type StepStatus } from './flow'
+import {
+  defaultDepth,
+  DEPTHS,
+  flowKind,
+  flowPlan,
+  isDepth,
+  isStep,
+  planFor,
+  readyToClose,
+  stepFile,
+  type Depth,
+  type Flow,
+  type FlowKind,
+  type StepStatus
+} from './flow'
 import { translator, type Lang, type T } from './i18n'
 import { stepTitle } from './prompts'
-import type { ProjectChoice, Setup, State } from './protocol'
+import { NO_PROJECT, type ProjectChoice, type Setup, type State } from './protocol'
 import { DEFAULT_FILTER } from './providers/filter'
 import type { BrowseMode, BrowseNode, SourceId, Ticket, TicketDetail, TicketFilter } from './providers/types'
 
@@ -54,6 +68,8 @@ const selected = atom<string | null>('selected', null, { persist: 'plugin' })
 const issue = atom<TicketDetail | null>(null)
 const projects = atom<ProjectChoice | null>(null)
 const projectPick = atom<string | null>(null)
+const depthPick = atom<Depth | null>(null)
+const closeComment = atom(false)
 const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
 
@@ -126,6 +142,8 @@ async function openTicket(key: string): Promise<void> {
   set(issue, null)
   set(projects, null)
   set(projectPick, null)
+  set(depthPick, null)
+  set(closeComment, false)
   set(error, null)
   try {
     set(issue, await plugin.request('tickets.get', { key }))
@@ -304,9 +322,10 @@ const STATUS_ICON: Record<StepStatus, IconName> = {
 
 function flowLine(flow: Flow, t: T, lang: Lang): string {
   if (flow.error) return flow.error
-  if (flow.position === 'done') return t('flowline.done')
-  if (flow.position === 'pr') return t('flowline.pr')
-  return `${stepTitle(lang, flow.position)}: ${t(`step.${flow.steps[flow.position].status}`)}`
+  const git = flowKind(flow) === 'git'
+  if (flow.position === 'done') return t(git ? 'flowline.done' : 'flowline.finished')
+  if (flow.position === 'pr') return t(git ? 'flowline.pr' : 'flowline.finish')
+  return `${stepTitle(lang, flow.position, flowKind(flow))}: ${t(`step.${flow.steps[flow.position].status}`)}`
 }
 
 function ErrorBox() {
@@ -421,7 +440,11 @@ function NeedsYouBox({ t, lang }: { t: T; lang: Lang }) {
         {items.map((x) => (
           <ListItem
             icon="bell"
-            title={x.reason === 'pr' ? t('needs.pr') : t(x.reason === 'asking' ? 'needs.asking' : 'needs.proposal', { step: stepTitle(lang, x.step ?? 'clarify') })}
+            title={
+              x.reason === 'pr' || x.reason === 'finish'
+                ? t(x.reason === 'pr' ? 'needs.pr' : 'needs.finish')
+                : t(x.reason === 'asking' ? 'needs.asking' : 'needs.proposal', { step: stepTitle(lang, x.step ?? 'implement', x.kind) })
+            }
             description={`${x.key} · ${x.title}`}
             onPress={() => openTicket(x.key)}
           />
@@ -461,7 +484,7 @@ function TicketList({ s, t }: { s: Setup; t: T }) {
               <ListItem
                 icon={f ? 'activity' : 'file-text'}
                 title={x.title}
-                description={[x.key, ...(f ? [flowLine(f, t, s.language)] : [x.type, x.status])].filter(Boolean).join(' · ')}
+                description={[x.key, ...(f ? [flowLine(f, t, s.language)] : [x.type, x.status]), by(x.reporter, t)].filter(Boolean).join(' · ')}
                 onPress={() => openTicket(x.key)}
               >
                 <DueBadge due={x.due} t={t} />
@@ -473,6 +496,8 @@ function TicketList({ s, t }: { s: Setup; t: T }) {
     </Stack>
   )
 }
+
+const by = (name: string | undefined, t: T) => (name ? t('ticket.by', { name }) : '')
 
 /** The ticket's due state when it is worth marking and marking is on. */
 function urgency(due: string | undefined): Due | null {
@@ -503,10 +528,11 @@ function treeItems(path: string, t: T): TreeItem[] | undefined {
   if (!shown.some((n) => !n.note)) return [{ key: `${path}${SEP}empty`, label: t('filter.noMatch'), icon: 'filter', disabled: true }]
   return shown.map((n) => {
     const key = `${path}${SEP}${n.id}`
-    const item: TreeItem = { key, label: n.label, description: n.description, icon: n.icon }
+    const description = [n.description, by(n.reporter, t)].filter(Boolean).join(' · ') || undefined
+    const item: TreeItem = { key, label: n.label, description, icon: n.icon }
     if (n.note) return { ...item, disabled: true }
     const due = urgency(n.due)
-    if (n.ticket && due) return { ...item, icon: 'flag', description: [t(`due.short.${due.kind === 'later' ? 'soon' : due.kind}`), n.description].filter(Boolean).join(' · ') }
+    if (n.ticket && due) return { ...item, icon: 'flag', description: [t(`due.short.${due.kind === 'later' ? 'soon' : due.kind}`), description].filter(Boolean).join(' · ') }
     if (n.ticket) return item
     return { ...item, hasChildren: true, children: treeItems(key, t) }
   })
@@ -539,7 +565,7 @@ function SearchResults({ list: all, t }: { list: Ticket[]; t: T }) {
             <ListItem
               icon={byKey.has(x.key) ? 'activity' : 'file-text'}
               title={x.title}
-              description={[x.key, x.type, x.status].filter(Boolean).join(' · ')}
+              description={[x.key, x.type, x.status, by(x.reporter, t)].filter(Boolean).join(' · ')}
               onPress={() => openTicket(x.key)}
             >
               <DueBadge due={x.due} t={t} />
@@ -690,57 +716,117 @@ function Browser({ s, t }: { s: Setup; t: T }) {
 }
 
 function Steps({ flow, t, lang }: { flow: Flow; t: T; lang: Lang }) {
+  const kind = flowKind(flow)
+  const done = flow.position === 'done'
   return (
     <List label={t('steps.label')}>
-      {STEPS.map((step) => {
-        const st = flow.steps[step.id]
+      {flowPlan(flow).map((id) => {
+        const st = flow.steps[id]
         const hasFile = st.status === 'proposal' || st.status === 'confirmed'
         return (
           <ListItem
             icon={STATUS_ICON[st.status]}
-            title={stepTitle(lang, step.id)}
+            title={stepTitle(lang, id, kind)}
             description={t(`step.${st.status}`) + (hasFile ? ` · ${t('steps.view')}` : '')}
-            current={flow.position === step.id}
+            current={flow.position === id}
             disabled={!hasFile}
-            onPress={() => openFile(flow.key, step.file)}
+            onPress={() => openFile(flow.key, stepFile(flow, id))}
           />
         )
       })}
-      <ListItem
-        icon={flow.prUrl ? 'check' : 'branch'}
-        title={t('steps.pr')}
-        description={t(flow.prUrl ? 'steps.prCreated' : 'steps.prOpen')}
-        current={flow.position === 'pr'}
-        disabled
-      />
+      {kind === 'git' ? (
+        <ListItem
+          icon={flow.prUrl ? 'check' : 'branch'}
+          title={t('steps.pr')}
+          description={t(flow.prUrl ? 'steps.prCreated' : 'steps.prOpen')}
+          current={flow.position === 'pr'}
+          disabled
+        />
+      ) : (
+        <ListItem
+          icon={done ? 'check' : 'flag'}
+          title={t('steps.finish')}
+          description={t(done ? 'steps.finished' : 'steps.prOpen')}
+          current={flow.position === 'pr'}
+          disabled
+        />
+      )}
     </List>
   )
 }
 
-function StartBox({ k, t }: { k: string; t: T }) {
+function StartBox({ k, t, lang }: { k: string; t: T; lang: Lang }) {
   const choice = read(projects)
   if (!choice) return read(error) ? null : <Spinner label={t('detail.loading')} />
-  if (!choice.projects.length) return <Callout tone="warning">{t('start.noProjects')}</Callout>
   const pick = read(projectPick) ?? choice.suggested ?? ''
+  const project = choice.projects.find((p) => p.id === pick)
+  const kind: FlowKind = project?.kind === 'git' ? 'git' : 'folder'
+  const depth = read(depthPick) ?? defaultDepth(kind)
   const start = () =>
     act(t('busy.start'), async () =>
-      set(flowState, await plugin.request('flows.start', { key: k, projectId: pick }, { timeoutMs: 120_000 }))
+      set(flowState, await plugin.request('flows.start', { key: k, projectId: pick, depth }, { timeoutMs: 120_000 }))
     )
+  const options = [
+    { value: NO_PROJECT, label: t('start.none') },
+    ...choice.projects.map((p) => ({ value: p.id, label: t(p.kind === 'git' ? 'start.git' : 'start.folder', { name: p.name }) }))
+  ]
+  const help = !pick ? null : pick === NO_PROJECT ? t('start.helpNone', { path: choice.inbox }) : t(kind === 'git' ? 'start.helpGit' : 'start.helpFolder')
   return (
-    <Stack gap="xs">
+    <Stack gap="sm">
       <Select
         label={t('start.project')}
         value={pick}
         placeholder={t('start.projectPlaceholder')}
-        options={choice.projects.map((p) => ({ value: p.id, label: p.name }))}
+        options={options}
         onChange={(v) => set(projectPick, v)}
+      />
+      {!pick && <Text size="sm">{t('start.choose')}</Text>}
+      <RadioGroup
+        label={t('start.depth')}
+        value={depth}
+        options={DEPTHS.map((d) => ({
+          value: d,
+          label: t(`depth.${d}`),
+          description: t(`depth.${d}.help`, { steps: planFor(d).map((id) => stepTitle(lang, id, kind)).join(' → ') })
+        }))}
+        onChange={(v) => set(depthPick, isDepth(v) ? v : null)}
       />
       <Button variant="solid" tone="accent" icon="play" disabled={!pick} onPress={start}>
         {t('start.button')}
       </Button>
-      <Text muted size="xs">
-        {t('start.help')}
-      </Text>
+      {help && (
+        <Text muted size="xs">
+          {help}
+        </Text>
+      )}
+    </Stack>
+  )
+}
+
+/** The end of a flow without Git: look at the result, then close the ticket in one go. */
+function CloseBox({ flow, k, t }: { flow: Flow; k: string; t: T }) {
+  const source = read(setupState)?.source === 'github' ? 'GitHub' : 'Jira'
+  const close = () =>
+    act(t('busy.finish'), async () => {
+      const state = await plugin.request('flows.close', { key: k, comment: read(closeComment) }, { timeoutMs: 60_000 })
+      set(flowState, state)
+      if (state.flows.some((f) => f.key === k)) return // not done in the ticket system: the flow says why
+      set(closeComment, false)
+      set(selected, null)
+      await loadTickets()
+    })
+  return (
+    <Stack gap="sm">
+      <Callout tone="accent" icon="bell" title={t('finish.ready')}>
+        {t('finish.help', { key: k, source })}
+      </Callout>
+      <Button variant="outline" icon="file-text" onPress={() => openFile(k, stepFile(flow, 'implement'))}>
+        {t('finish.view')}
+      </Button>
+      {!flow.linked && <Checkbox label={t('finish.comment')} checked={read(closeComment)} onChange={(v) => set(closeComment, v)} />}
+      <Button variant="solid" tone="accent" icon="check" onPress={close}>
+        {t('finish.button')}
+      </Button>
     </Stack>
   )
 }
@@ -748,7 +834,8 @@ function StartBox({ k, t }: { k: string; t: T }) {
 function MainAction({ flow, k, t, lang }: { flow: Flow | undefined; k: string; t: T; lang: Lang }) {
   const b = read(busy)
   if (b) return <Spinner label={b} />
-  if (!flow) return <StartBox k={k} t={t} />
+  if (!flow) return <StartBox k={k} t={t} lang={lang} />
+  if (readyToClose(flow)) return <CloseBox flow={flow} k={k} t={t} />
   if (flow.position === 'done')
     return (
       <Row gap="xs" wrap>
@@ -778,14 +865,14 @@ function MainAction({ flow, k, t, lang }: { flow: Flow | undefined; k: string; t
   if (st.status === 'proposal')
     return (
       <Stack gap="xs">
-        <Callout tone="accent" icon="bell" title={t('proposal.title', { step: stepTitle(lang, step) })}>
+        <Callout tone="accent" icon="bell" title={t('proposal.title', { step: stepTitle(lang, step, flowKind(flow)) })}>
           {t('proposal.body')}
         </Callout>
         <Row gap="xs" wrap>
           <Button variant="solid" tone="accent" icon="check" onPress={() => flowRequest('flows.confirm', k, t('busy.confirm'))}>
             {t('proposal.confirm')}
           </Button>
-          <Button variant="outline" icon="file-text" onPress={() => openFile(k, stepFile(step))}>
+          <Button variant="outline" icon="file-text" onPress={() => openFile(k, stepFile(flow, step))}>
             {t('proposal.view')}
           </Button>
         </Row>
@@ -811,6 +898,11 @@ function Detail({ k, s, t }: { k: string; s: Setup; t: T }) {
         {i?.status && <Badge>{i.status}</Badge>}
       </Row>
       {title ? <Text weight="medium">{title}</Text> : <Spinner label={t('detail.loading')} />}
+      {i?.reporter && (
+        <Text muted size="sm">
+          {t('detail.reporter', { name: i.reporter })}
+        </Text>
+      )}
       <ErrorBox />
       {flow?.error && <Callout tone="warning">{flow.error}</Callout>}
       {flow?.statusHint && (

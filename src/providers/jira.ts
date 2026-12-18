@@ -26,11 +26,12 @@ type RawIssue = {
     issuetype?: { name?: string }
     updated?: string
     duedate?: string | null
+    reporter?: { displayName?: string } | null
     description?: unknown
   }
 }
 
-const FIELDS = 'summary,status,issuetype,updated,duedate'
+const FIELDS = 'summary,status,issuetype,updated,duedate,reporter'
 /** Rows per level in the ticket browser. */
 const LIMIT = 100
 const OPEN = 'statusCategory != Done'
@@ -132,7 +133,8 @@ export function createJira(o: JiraOptions): TicketSource {
       updated: raw.fields.updated ?? '',
       branchKey: raw.key,
       group: raw.key.split('-')[0] ?? raw.key,
-      ...(raw.fields.duedate ? { due: raw.fields.duedate } : {})
+      ...(raw.fields.duedate ? { due: raw.fields.duedate } : {}),
+      ...(raw.fields.reporter?.displayName ? { reporter: raw.fields.reporter.displayName } : {})
     }
   }
 
@@ -160,7 +162,8 @@ export function createJira(o: JiraOptions): TicketSource {
         icon: /bug/i.test(x.type) ? 'bug' : 'file-text',
         ticket: x.key,
         tags: x.type ? [x.type] : [],
-        ...(x.due ? { due: x.due } : {})
+        ...(x.due ? { due: x.due } : {}),
+        ...(x.reporter ? { reporter: x.reporter } : {})
       }
     })
     if (more(page)) nodes.push({ id: 'note:more', label: t('browse.more', { n: nodes.length }), icon: 'info', note: true })
@@ -312,6 +315,8 @@ export function createJira(o: JiraOptions): TicketSource {
       await call(path, { method: 'POST', body: { transition: { id: hit.id } } })
       return { kind: 'moved', from: ticket.status, to: hit.to || hit.name }
     },
+
+    close: (ticket, targets, others) => source.setStatus(ticket, targets, others),
 
     async comment(key, text) {
       await call(`/issue/${encodeURIComponent(key)}/comment`, { method: 'POST', body: { body: cloud ? textToAdf(text) : text } })

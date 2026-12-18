@@ -44,7 +44,11 @@ test('tickets, choose a project, start, confirm the proposal', async () => {
       'flows.state': () => state,
       'tickets.list': () => [TICKET],
       'tickets.get': () => ({ ...TICKET, description: 'Please make it blue.' }),
-      'tickets.projects': () => ({ projects: [{ id: 'p1', name: 'app' }, { id: 'p2', name: 'web' }], suggested: null }),
+      'tickets.projects': () => ({
+        projects: [{ id: 'p1', name: 'app', kind: 'git' }, { id: 'p2', name: 'web', kind: 'git' }],
+        suggested: null,
+        inbox: '~/Ardea'
+      }),
       'flows.start': (input: unknown) => {
         started = input
         return (state = { flows: [flow('running')], needsYou: [] })
@@ -54,12 +58,13 @@ test('tickets, choose a project, start, confirm the proposal', async () => {
   const view = await mount(panel, { host })
   await view.press({ label: 'Make the button blue' })
   assert.equal(view.find({ text: 'Start flow' })?.props.disabled, true) // no project chosen yet
-  await view.select({ label: 'Orca project' }, 'p2')
+  assert.ok(view.find({ text: /First choose where Claude works/ }))
+  await view.select({ label: 'Where Claude works' }, 'p2')
   await view.press({ text: 'Start flow' })
-  assert.deepEqual(started, { key: 'ABC-1', projectId: 'p2' })
+  assert.deepEqual(started, { key: 'ABC-1', projectId: 'p2', depth: 'thorough' })
   assert.ok(view.find({ text: 'Go to the agent' }))
 
-  state = { flows: [flow('proposal')], needsYou: [{ key: 'ABC-1', title: TICKET.title, reason: 'proposal', step: 'clarify' }] }
+  state = { flows: [flow('proposal')], needsYou: [{ key: 'ABC-1', title: TICKET.title, kind: 'git', reason: 'proposal', step: 'clarify' }] }
   await view.post('flows.changed', state)
   assert.ok(view.find({ text: /Clarify is ready for review/ }))
   assert.ok(view.find({ text: 'Confirm and continue' }))
@@ -96,7 +101,7 @@ test('ticket browser: projects, epics, boards and search open tickets', async ()
       'flows.state': () => ({ flows: [], needsYou: [] }),
       'tickets.list': () => [],
       'tickets.get': () => ({ ...TICKET, description: '' }),
-      'tickets.projects': () => ({ projects: [{ id: 'p1', name: 'app' }], suggested: 'p1' }),
+      'tickets.projects': () => ({ projects: [{ id: 'p1', name: 'app', kind: 'git' }], suggested: 'p1', inbox: '~/Ardea' }),
       'browse.search': () => [TICKET],
       'browse.children': (input: unknown) => {
         asked.push(input)

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ticket-to-pr",
   "name": "Ardea – Ticket to PR",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Turn a Jira or GitHub ticket into a draft pull request: Claude Code clarifies, specs and implements it in its own workspace, and you confirm every step.",
   "license": "MIT",
   "author": {
@@ -139,6 +139,13 @@
         "default": "In Review"
       },
       {
+        "key": "statusDone",
+        "title": "Status when you close a ticket",
+        "description": "Flows without Git: Close ticket moves the ticket to this status, if the workflow allows it directly; GitHub closes the issue. Several names separated by commas; empty changes nothing.",
+        "type": "string",
+        "default": "Done, Fertig, Erledigt, Closed, Geschlossen, Resolved"
+      },
+      {
         "key": "permissionMode",
         "title": "Agent permission mode",
         "description": "How Claude Code asks for permission in Ardea's runs. Orca's skip-permissions mode never applies there.",
@@ -201,6 +208,9 @@
     },
     {
       "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:send"
     }
   ]
 }

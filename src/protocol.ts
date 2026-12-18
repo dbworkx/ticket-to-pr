@@ -1,5 +1,5 @@
 // The contract between the panel (src/panel.tsx) and the worker (src/worker.ts).
-import type { Flow, NeedsYou } from './flow'
+import type { Depth, Flow, NeedsYou } from './flow'
 import type { Lang } from './i18n'
 import type { BrowseMode, BrowseNode, SourceId, Ticket, TicketDetail, TicketFilter } from './providers/types'
 
@@ -15,7 +15,16 @@ export type Setup = {
 
 export type SetupInput = { source: SourceId; jiraUrl?: string; email?: string; token?: string }
 
-export type ProjectChoice = { projects: { id: string; name: string }[]; suggested: string | null }
+/** The project id for "no project": Ardea's own folder (`inbox`), with one subfolder per ticket. */
+export const NO_PROJECT = 'ardea:none'
+
+export type ProjectChoice = {
+  projects: { id: string; name: string; kind: 'git' | 'folder' }[]
+  /** A project id or NO_PROJECT. */
+  suggested: string | null
+  /** The folder for tickets without a project as the person reads it, e.g. ~/Tickets without project. */
+  inbox: string
+}
 
 export type State = { flows: Flow[]; needsYou: NeedsYou[] }
 
@@ -38,17 +47,19 @@ declare module 'orca' {
     'browse.children': { input: { mode: BrowseMode; parent: string | null; filter?: TicketFilter }; output: BrowseNode[] }
     /** A ticket by its key, or tickets whose text matches. */
     'browse.search': { input: { query: string; filter?: TicketFilter }; output: Ticket[] }
-    /** Orca's Git projects and the one this ticket most likely belongs to. */
+    /** Orca's projects (Git and folders) and the one this ticket most likely belongs to. */
     'tickets.projects': { input: { key: string }; output: ProjectChoice }
     'flows.state': { output: State }
-    /** Creates the workspace and starts step 1. */
-    'flows.start': { input: { key: string; projectId: string }; output: State }
+    /** Creates the workspace (Git) or picks the folder, and starts the first step. `depth` defaults by the project's kind. */
+    'flows.start': { input: { key: string; projectId: string; depth?: Depth }; output: State }
     /** Confirms the current step's proposal and starts the next one. */
     'flows.confirm': ByKey
     /** Restarts the current step, e.g. after its terminal was closed. */
     'flows.restart': ByKey
     /** Push and draft PR. */
     'flows.pr': ByKey
+    /** Flows without Git: optionally writes the result to the ticket, moves it to done, closes the agent's terminals and ends the flow. */
+    'flows.close': { input: { key: string; comment?: boolean }; output: State }
     /** Writes the PR link to the ticket as a comment. */
     'flows.link': ByKey
     /** Forgets the flow; the workspace stays. */

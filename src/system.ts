@@ -32,6 +32,10 @@ export const sys = {
     }
   },
 
+  async mkdir(path: string): Promise<void> {
+    await mkdir(path, { recursive: true })
+  },
+
   async write(path: string, text: string): Promise<void> {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, text, 'utf8')

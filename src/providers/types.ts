@@ -20,6 +20,8 @@ export type Ticket = {
   labels?: string[]
   /** Due date (YYYY-MM-DD): Jira's due date, GitHub's milestone due date. */
   due?: string
+  /** Who created the ticket: Jira's reporter, the GitHub login of the issue's author. */
+  reporter?: string
 }
 
 export type TicketDetail = Ticket & { description: string }
@@ -60,6 +62,8 @@ export type BrowseNode = {
   tags?: string[]
   /** Ticket rows: the due date, for the panel's urgency marks. */
   due?: string
+  /** Ticket rows: who created the ticket. */
+  reporter?: string
   /** A row that only informs, such as "showing the newest 100". */
   note?: boolean
 }
@@ -78,6 +82,8 @@ export interface TicketSource {
    * Ardea's other status, which GitHub removes as labels.
    */
   setStatus(ticket: TicketDetail, targets: readonly string[], others: readonly string[]): Promise<StatusChange>
+  /** Done with the ticket: Jira moves it to a target status as setStatus does, GitHub closes the issue. */
+  close(ticket: TicketDetail, targets: readonly string[], others: readonly string[]): Promise<StatusChange>
   comment(key: string, text: string): Promise<void>
   /** The draft PR's first line, linking the ticket. */
   prReference(ticket: { key: string; url: string }): string

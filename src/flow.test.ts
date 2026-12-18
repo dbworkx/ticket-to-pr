@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { confirmStep, needsYou, newFlow, onAgentState, prCreated, startStep, stepForTerminal, workspaceName } from './flow'
+import { confirmStep, keyFolder, needsYou, newFlow, onAgentState, planFor, prCreated, startStep, stepFile, stepForTerminal, workspaceName } from './flow'
 
 const base = () => newFlow({ key: 'ABC-1', title: 'Resize', url: 'u', workspaceId: 'w1', path: '/tmp/w1', branch: 'b', now: 1 })
 
@@ -10,7 +10,7 @@ test('a flow goes step by step to the PR', () => {
 
   f = onAgentState(f, 'clarify', 'done', false, 3)
   assert.equal(f.steps.clarify.status, 'asking')
-  assert.deepEqual(needsYou([f]), [{ key: 'ABC-1', title: 'Resize', reason: 'asking', step: 'clarify' }])
+  assert.deepEqual(needsYou([f]), [{ key: 'ABC-1', title: 'Resize', kind: 'git', reason: 'asking', step: 'clarify' }])
 
   f = onAgentState(f, 'clarify', 'working', false, 4)
   assert.equal(f.steps.clarify.status, 'running')
@@ -33,6 +33,21 @@ test('a flow goes step by step to the PR', () => {
   f = prCreated(f, 'https://github.com/o/r/pull/1')
   assert.equal(f.position, 'done')
   assert.deepEqual(needsYou([f]), [])
+})
+
+test('a shorter plan skips steps; a folder flow ends with "finish", not a PR', () => {
+  let f = newFlow({ key: 'ABC-2', title: 'Mail', url: 'u', workspaceId: 'f1', path: '/in', branch: '', kind: 'folder', plan: planFor('direct'), dir: 'ABC-2', now: 1 })
+  assert.equal(f.position, 'implement')
+  assert.equal(stepFile(f, 'implement'), 'ABC-2/result.md')
+  f = confirmStep(onAgentState(startStep(f, 'implement', 't1', 2), 'implement', 'done', true, 3), 4)
+  assert.equal(f.position, 'pr')
+  assert.deepEqual(needsYou([f]).map((x) => x.reason), ['finish'])
+
+  const planned = newFlow({ key: 'ABC-3', title: 'x', url: 'u', workspaceId: 'w', path: '/w', branch: 'b', plan: planFor('plan'), now: 1 })
+  assert.equal(planned.position, 'spec')
+  assert.equal(confirmStep(onAgentState(startStep(planned, 'spec', 't2', 2), 'spec', 'done', true, 3), 4).position, 'implement')
+  assert.equal(keyFolder('acme/web#12'), 'acme-web-12')
+  assert.equal(keyFolder('../x'), 'x')
 })
 
 test('confirming needs a proposal; a confirmed step stays confirmed', () => {

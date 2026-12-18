@@ -2,26 +2,36 @@
 // Orca starts it on the first panel request, on events and on hooks, and restarts it when a file
 // changes. That is why all state lives in orca.storage, not in memory.
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   confirmStep,
+  defaultDepth,
+  flowFiles,
+  flowKind,
+  flowPlan,
+  isDepth,
   isStep,
+  keyFolder,
   needsYou,
   newFlow,
   onAgentState,
+  planFor,
   prCreated,
+  readyToClose,
   startStep,
   stepFile,
   stepForTerminal,
+  ticketFilePath,
   without,
   workspaceName,
   type Flow,
+  type FlowKind,
   type StepId
 } from './flow'
 import { lang, translator, type Lang, type T } from './i18n'
 import { prBody, prTitle, stepPrompt, stepTitle, ticketFile } from './prompts'
-import type { ProjectChoice, Setup, State } from './protocol'
+import { NO_PROJECT, type ProjectChoice, type Setup, type State } from './protocol'
 import { createGitHub, repoFromRemote } from './providers/github'
 import { normalizeFilter } from './providers/filter'
 import { createJira, normalizeUrl } from './providers/jira'
@@ -33,12 +43,17 @@ import { sys } from './system'
 export const deps = {
   sys,
   fetch: ((...args) => globalThis.fetch(...args)) as typeof globalThis.fetch,
-  now: () => Date.now()
+  now: () => Date.now(),
+  wait: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
+  /** The folder for tickets without a project, named in the person's language when it is first made. */
+  inbox: (language: Lang) => join(homedir(), language === 'de' ? 'Tickets ohne Projekt' : 'Tickets without project')
 }
 
 const FLOWS = 'flows'
 /** Ticket group (Jira project key or GitHub repo) → Orca project id chosen last time. */
 const PROJECT_FOR = 'projectFor'
+/** The folder for tickets without a project, once made: it keeps its name when the language changes. */
+const INBOX = 'inboxPath'
 const SETUP_SAVED = 'setupSaved'
 const AGENT = 'claude'
 const DEFAULT_JQL = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC'
@@ -47,6 +62,27 @@ const SOURCES: readonly SourceId[] = ['jira-cloud', 'jira-datacenter', 'github']
 const sourceId = (v: unknown): SourceId => (SOURCES.includes(v as SourceId) ? (v as SourceId) : 'jira-cloud')
 const sourceName = (s: SourceId) => (s === 'github' ? 'GitHub' : 'Jira')
 const isLocal = (hostId: string | null) => !hostId || hostId === 'local'
+const samePath = (a: string, b: string) => resolve(a) === resolve(b)
+/** Comments longer than this are cut: Jira takes about 32,000 characters. */
+const COMMENT_MAX = 30_000
+
+/** ~/Notes instead of /Users/me/Notes, where that is how the person reads it. */
+function displayPath(path: string): string {
+  const home = homedir()
+  return process.platform !== 'win32' && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
+}
+
+/**
+ * Orca's command-line tool, which can add a folder to Orca. The worker runs from a helper inside
+ * Orca's app, so look for the app bundle's (or install folder's) resources/bin, then PATH.
+ */
+function orcaClis(): string[] {
+  const exe = process.execPath
+  const bundle = exe.match(/^(.*?\.app)\//)?.[1]
+  if (process.platform === 'darwin' && bundle) return [join(bundle, 'Contents', 'Resources', 'bin', 'orca'), 'orca']
+  if (process.platform === 'win32') return [join(dirname(exe), 'resources', 'bin', 'orca.cmd'), 'orca.cmd']
+  return [join(dirname(exe), 'resources', 'bin', 'orca'), 'orca']
+}
 
 function fail(message: string): never {
   throw new Error(message)
@@ -66,6 +102,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Left empty means "change nothing", so no fallback here.
       statusStart: str('statusStart', 'In Progress'),
       statusReview: str('statusReview', 'In Review'),
+      statusDone: str('statusDone', 'Done, Fertig, Erledigt, Closed, Geschlossen, Resolved'),
       permissionMode: permissionMode(str('permissionMode', 'manual')),
       language,
       t: translator(language)
@@ -132,7 +169,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   function remember(flows: Record<string, Flow>): void {
     ardeaWorkspaces.clear()
-    for (const f of Object.values(flows)) ardeaWorkspaces.add(f.workspaceId)
+    for (const f of Object.values(flows)) if (f.workspaceId) ardeaWorkspaces.add(f.workspaceId)
   }
 
   async function loadFlows(): Promise<Record<string, Flow>> {
@@ -158,7 +195,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     const { t, language } = await config()
     const n = state.needsYou.length
     const reason = (x: State['needsYou'][number]) =>
-      x.reason === 'pr' ? t('needs.pr') : t(x.reason === 'asking' ? 'needs.asking' : 'needs.proposal', { step: stepTitle(language, x.step ?? 'clarify') })
+      x.reason === 'pr' || x.reason === 'finish'
+        ? t(x.reason === 'pr' ? 'needs.pr' : 'needs.finish')
+        : t(x.reason === 'asking' ? 'needs.asking' : 'needs.proposal', { step: stepTitle(language, x.step ?? 'implement', x.kind) })
     await orca.host
       .call('statusBar.update', {
         id: 'needs',
@@ -177,10 +216,61 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // ---------- Projects ----------
 
-  async function gitProjects() {
+  type Project = Awaited<ReturnType<typeof allProjects>>[number]
+  /** Where a flow works: the workspace, its path and where Ardea's files go. */
+  type Target = { workspaceId: string; path: string; branch: string; kind: FlowKind; dir: string }
+
+  async function allProjects() {
     const { projects } = await orca.host.call('project.list', {})
-    return projects.filter((p) => p.kind === 'git' && !p.hidden)
+    return projects.filter((p) => !p.hidden)
   }
+
+  async function inboxPath(): Promise<string> {
+    const saved = await orca.storage.get(INBOX)
+    return typeof saved === 'string' && saved ? saved : deps.inbox((await config()).language)
+  }
+
+  const isInbox = (inbox: string) => (p: Project) => isLocal(p.hostId) && p.kind === 'folder' && samePath(p.path, inbox)
+
+  /** The folder project for tickets without a project, also while it is hidden. */
+  async function inboxProject(inbox: string): Promise<Project | null> {
+    const { projects } = await orca.host.call('project.list', {})
+    return projects.find(isInbox(inbox)) ?? null
+  }
+
+  function setInboxHidden(project: Project, hidden: boolean) {
+    return orca.host
+      .call('project.setHidden', { projectId: project.id, ...(project.hostId ? { hostId: project.hostId } : {}), hidden })
+      .catch((e) => orca.log(`Hiding ${project.name}: ${(e as Error).message}`))
+  }
+
+  /** The folder for tickets without a project leaves the sidebar once no flow works in it any more. */
+  async function tidyInbox(flows: Record<string, Flow>): Promise<void> {
+    const inbox = await inboxPath()
+    if (Object.values(flows).some((f) => samePath(f.path, inbox))) return
+    const project = await inboxProject(inbox)
+    if (project && !project.hidden) await setInboxHidden(project, true)
+  }
+
+  /** Closes the flow's Claude terminals that are still open; false if one stays open. */
+  async function closeTerminals(flow: Flow): Promise<boolean> {
+    const ours = flowPlan(flow).flatMap((id) => flow.steps[id].terminalId ?? [])
+    if (!ours.length) return true
+    const open = await orca.host.call('terminal.list', { workspaceId: flow.workspaceId }).then(
+      (r) => r.terminals.map((x) => x.id),
+      () => null
+    )
+    let all = true
+    for (const terminalId of ours.filter((id) => !open || open.includes(id))) {
+      // Orca refuses terminals from before its last restart: those stay open.
+      await orca.host.call('terminal.close', { terminalId }).catch((e) => {
+        orca.log(`Closing ${terminalId}: ${(e as Error).message}`)
+        all = false
+      })
+    }
+    return all
+  }
+
 
   async function rememberedProjects(): Promise<Record<string, string>> {
     const v = await orca.storage.get(PROJECT_FOR)
@@ -188,9 +278,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /** The local project whose origin is this GitHub repo. */
-  async function projectByRemote(projects: Awaited<ReturnType<typeof gitProjects>>, repo: string): Promise<string | null> {
+  async function projectByRemote(projects: Project[], repo: string): Promise<string | null> {
     for (const p of projects) {
-      if (!isLocal(p.hostId)) continue
+      if (p.kind !== 'git' || !isLocal(p.hostId)) continue
       const r = await deps.sys.run('git', ['remote', 'get-url', 'origin'], p.path, 10_000)
       if (r.code === 0 && repoFromRemote(r.stdout)?.toLowerCase() === repo.toLowerCase()) return p.id
     }
@@ -198,28 +288,93 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function projectChoice(ticket: Ticket): Promise<ProjectChoice> {
-    const projects = await gitProjects()
+    // The folder for tickets without a project is "no project", not one of the person's projects.
+    const inbox = await inboxPath()
+    const projects = (await allProjects()).filter((p) => !isInbox(inbox)(p))
     const remembered = (await rememberedProjects())[ticket.group]
-    let suggested = projects.find((p) => p.id === remembered)?.id ?? null
+    let suggested = remembered === NO_PROJECT ? NO_PROJECT : (projects.find((p) => p.id === remembered)?.id ?? null)
     if (!suggested && ticket.repo) suggested = await projectByRemote(projects, ticket.repo)
-    if (!suggested && projects.length === 1) suggested = projects[0].id
-    return { projects: projects.map((p) => ({ id: p.id, name: p.name })), suggested }
+    const git = projects.filter((p) => p.kind === 'git')
+    if (!suggested && git.length === 1) suggested = git[0].id
+    if (!suggested && !projects.length) suggested = NO_PROJECT
+    return {
+      projects: [...git, ...projects.filter((p) => p.kind === 'folder')].map((p) => ({ id: p.id, name: p.name, kind: p.kind })),
+      suggested,
+      inbox: displayPath(inbox)
+    }
+  }
+
+  /** A new branch and worktree in a Git project. */
+  async function worktreeTarget(project: Project, ticket: Ticket, t: T): Promise<Target> {
+    const name = workspaceName(ticket.branchKey, ticket.title)
+    const { workspaceId } = await orca.host.call('workspace.create', {
+      projectId: project.id,
+      ...(project.hostId ? { hostId: project.hostId } : {}),
+      name,
+      open: true
+    })
+    const { workspaces } = await orca.host.call('workspace.list', {})
+    const ws =
+      workspaces.find((w) => w.id === workspaceId) ??
+      workspaces.find((w) => w.name === name && w.projectId === project.id) ??
+      fail(t('flow.wsMissing'))
+    return { workspaceId, path: ws.path, branch: ws.branch ?? name, kind: 'git', dir: '.ardea' }
+  }
+
+  /** The folder's own workspace: tickets share it, each with its own subfolder for Ardea's files. */
+  async function folderTarget(project: Project, dir: string): Promise<Target | null> {
+    const { workspaces } = await orca.host.call('workspace.list', {})
+    const mine = workspaces.filter((w) => w.projectId === project.id)
+    const ws = mine.find((w) => samePath(w.path, project.path)) ?? mine[0]
+    return ws ? { workspaceId: ws.id, path: ws.path, branch: '', kind: 'folder', dir } : null
+  }
+
+  /** No project: one folder for all such tickets, which Ardea adds to Orca itself the first time; one subfolder per ticket. */
+  async function inboxTarget(ticket: Ticket, t: T): Promise<Target> {
+    const path = await inboxPath()
+    const dir = keyFolder(ticket.key)
+    const missing = () => fail(t('flow.inboxMissing', { path: displayPath(path) }))
+    await deps.sys.mkdir(join(path, dir))
+    await orca.storage.set(INBOX, path)
+    let project = await inboxProject(path)
+    if (!project) {
+      for (const cli of orcaClis()) {
+        const r = await deps.sys.run(cli, ['repo', 'add', '--path', path, '--kind', 'folder', '--json'], homedir(), 30_000)
+        if (r.code === 0) break
+        orca.log(`orca repo add (${cli}): ${(r.stderr || r.stdout).trim().slice(0, 300)}`)
+      }
+      // Orca lists the new project and its workspace a moment later.
+      for (let i = 0; i < 10 && !project; i++) {
+        project = await inboxProject(path)
+        if (!project) await deps.wait(300)
+      }
+    }
+    if (!project) return missing()
+    if (project.hidden) await setInboxHidden(project, false)
+    for (let i = 0; i < 10; i++) {
+      const target = await folderTarget(project, dir)
+      if (target) return target
+      await deps.wait(300)
+    }
+    return missing()
   }
 
   // ---------- Steps ----------
 
+  /** Starts the step's agent and shows its terminal in the middle, as the person just asked for it. */
   async function launchStep(flow: Flow, step: StepId, c: Config): Promise<Flow> {
     mode = c.permissionMode
     const { terminalId } = await orca.host.call('agent.launch', {
       workspaceId: flow.workspaceId,
       agent: AGENT,
-      prompt: stepPrompt(c.language, step, flow.key, sourceName(c.source))
+      prompt: stepPrompt(c.language, flow, step, flow.key, sourceName(c.source))
     })
+    await orca.host.call('terminal.focus', { terminalId }).catch(() => undefined)
     return startStep(flow, step, terminalId, deps.now())
   }
 
   function resultExists(flow: Flow, step: StepId): Promise<boolean> {
-    return deps.sys.exists(join(flow.path, stepFile(step)))
+    return deps.sys.exists(join(flow.path, stepFile(flow, step)))
   }
 
   /**
@@ -301,7 +456,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('flows.start', ({ key, projectId }) =>
+  orca.panels.handle('flows.start', ({ key, projectId, depth }) =>
     serial(async () => {
       const c = await config()
       const t = c.t
@@ -310,38 +465,37 @@ export default function activate(orca: OrcaWorkerApi): void {
       const src = await source(c)
       const ticket = await src.get(key)
 
-      const project = (await gitProjects()).find((p) => p.id === projectId) ?? fail(t('flow.noProject'))
-      if (!isLocal(project.hostId)) fail(t('flow.remote', { name: project.name }))
-      await orca.storage.set(PROJECT_FOR, { ...(await rememberedProjects()), [ticket.group]: project.id })
+      let target: Target
+      if (projectId === NO_PROJECT) target = await inboxTarget(ticket, t)
+      else {
+        const project = (await allProjects()).find((p) => p.id === projectId) ?? fail(t('flow.noProject'))
+        if (!isLocal(project.hostId)) fail(t('flow.remote', { name: project.name }))
+        target =
+          project.kind === 'git'
+            ? await worktreeTarget(project, ticket, t)
+            : ((await folderTarget(project, `.ardea/${keyFolder(ticket.key)}`)) ?? fail(t('flow.folderMissing', { name: project.name })))
+      }
+      await orca.storage.set(PROJECT_FOR, { ...(await rememberedProjects()), [ticket.group]: projectId })
 
-      const name = workspaceName(ticket.branchKey, ticket.title)
-      const { workspaceId } = await orca.host.call('workspace.create', {
-        projectId: project.id,
-        ...(project.hostId ? { hostId: project.hostId } : {}),
-        name,
-        open: true
-      })
-      const { workspaces } = await orca.host.call('workspace.list', {})
-      const ws =
-        workspaces.find((w) => w.id === workspaceId) ??
-        workspaces.find((w) => w.name === name && w.projectId === project.id) ??
-        fail(t('flow.wsMissing'))
-
-      await deps.sys.excludeArdea(ws.path)
-      await deps.sys.write(join(ws.path, '.ardea', 'ticket.md'), ticketFile(c.language, ticket, sourceName(c.source)))
-
+      // Never commit Ardea's files; does nothing outside Git.
+      if (target.dir.startsWith('.ardea')) await deps.sys.excludeArdea(target.path)
+      const plan = planFor(isDepth(depth) ? depth : defaultDepth(target.kind))
       const flow = newFlow({
         key: ticket.key,
         title: ticket.title,
         url: ticket.url,
-        workspaceId,
-        path: ws.path,
-        branch: ws.branch ?? name,
+        workspaceId: target.workspaceId,
+        path: target.path,
+        branch: target.branch,
+        kind: target.kind,
+        plan,
+        dir: target.dir,
         now: deps.now()
       })
+      await deps.sys.write(join(target.path, ticketFilePath(flow)), ticketFile(c.language, ticket, sourceName(c.source)))
       flows[key] = flow
       await saveFlows(flows) // before the launch: the hook must already know the workspace
-      flows[key] = await syncStatus(await launchStep(flow, 'clarify', c), src, ticket, c.statusStart, c.statusReview, t)
+      flows[key] = await syncStatus(await launchStep(flow, plan[0], c), src, ticket, c.statusStart, c.statusReview, t)
       await saveFlows(flows)
       return broadcast(flows)
     })
@@ -366,6 +520,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     change(key, async (flow, c) => {
       const t = c.t
       if (flow.position !== 'pr') fail(t('flow.confirmFirst'))
+      if (flowKind(flow) !== 'git') fail(t('flow.noGit'))
       const cwd = flow.path
 
       const status = await deps.sys.run('git', ['status', '--porcelain'], cwd)
@@ -380,8 +535,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       const body = prBody(
         c.language,
         reference,
-        await deps.sys.read(join(cwd, stepFile('spec'))),
-        await deps.sys.read(join(cwd, stepFile('implement')))
+        flowPlan(flow).includes('spec') ? await deps.sys.read(join(cwd, stepFile(flow, 'spec'))) : null,
+        await deps.sys.read(join(cwd, stepFile(flow, 'implement')))
       )
       const bodyFile = join(cwd, '.ardea', 'pr.md')
       await deps.sys.write(bodyFile, body)
@@ -400,6 +555,49 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!src) return done
       const ticket = await src.get(flow.key).catch(() => null)
       return ticket ? syncStatus(done, src, ticket, c.statusReview, c.statusStart, t) : done
+    })
+  )
+
+  orca.panels.handle('flows.close', ({ key, comment }) =>
+    serial(async () => {
+      const c = await config()
+      const t = c.t
+      const flows = await loadFlows()
+      let flow = getFlow(flows, key, t)
+      if (!readyToClose(flow)) fail(t(flowKind(flow) === 'git' ? 'flow.closeGit' : 'flow.confirmFirst'))
+      const src = await source(c)
+      const ticket = await src.get(key)
+
+      if (comment && !flow.linked) {
+        const result = (await deps.sys.read(join(flow.path, stepFile(flow, 'implement')))).trim() || fail(t('flow.noResult'))
+        const cut = result.length > COMMENT_MAX ? `${result.slice(0, COMMENT_MAX)}\n…` : result
+        await src.comment(key, `${cut}\n\n${t('comment.result')}`)
+        flow = { ...flow, linked: true }
+      }
+
+      // Only a ticket that really is done leaves the list; otherwise the flow stays and says why.
+      let hint: string | null = null
+      const targets = statusNames(c.statusDone)
+      if (targets.length) {
+        try {
+          const r = await src.close(ticket, targets, [...statusNames(c.statusStart), ...statusNames(c.statusReview)])
+          if (r.kind === 'moved') orca.log(`${key}: "${r.from}" → "${r.to}"`)
+          if (r.kind === 'noDirect') hint = t('status.noDirect', { key, current: r.current, target: r.target })
+        } catch (e) {
+          hint = t('status.failed', { message: (e as Error).message })
+        }
+      }
+      if (hint) {
+        flows[key] = { ...without(flow, 'error'), statusHint: hint }
+        await saveFlows(flows)
+        return broadcast(flows)
+      }
+
+      const closed = await closeTerminals(flow)
+      delete flows[key]
+      await saveFlows(flows)
+      if (closed) await tidyInbox(flows)
+      return broadcast(flows)
     })
   )
 
@@ -425,7 +623,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('flows.openFile', async ({ key, file }) => {
     const { t } = await config()
     const flow = getFlow(await loadFlows(), key, t)
-    if (!file.startsWith('.ardea/') || file.includes('..')) fail(t('flow.onlyArdeaFiles'))
+    if (!flowFiles(flow).includes(file)) fail(t('flow.onlyArdeaFiles'))
     await orca.host.call('workspace.open', { workspaceId: flow.workspaceId })
     await orca.host.call('editor.open', { workspaceId: flow.workspaceId, path: file })
     return { ok: true as const }
@@ -469,7 +667,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const { t, language } = await config()
         const title = `${flow.key}: ${t(status === 'asking' ? 'notify.asking' : 'notify.proposal')}`
         await orca.host
-          .call('notifications.show', { title, body: `${stepTitle(language, step)} – ${flow.title}` })
+          .call('notifications.show', { title, body: `${stepTitle(language, step, flowKind(flow))} – ${flow.title}` })
           .catch((err) => orca.log(`Notification failed: ${(err as Error).message}`))
       }
     })

@@ -1,14 +1,28 @@
-// A ticket's flow: Clarify → Spec → Implement → draft PR.
-// Pure logic without Orca: the worker stores flows, the panel shows them.
-// Every step ends with a proposal the person confirms before the next step starts.
+// A ticket's flow: Clarify → Spec → Implement → draft PR, or in a folder Clarify → Plan → Do it → finish.
+// The person picks how many of these steps run. Pure logic without Orca: the worker stores flows,
+// the panel shows them. Every step ends with a proposal the person confirms before the next starts.
 
 export type StepId = 'clarify' | 'spec' | 'implement'
 
-export const STEPS: readonly { id: StepId; file: string }[] = [
-  { id: 'clarify', file: '.ardea/clarify.md' },
-  { id: 'spec', file: '.ardea/spec.md' },
-  { id: 'implement', file: '.ardea/implement.md' }
-]
+export const STEP_IDS: readonly StepId[] = ['clarify', 'spec', 'implement']
+
+/** git: its own branch and worktree, ends with a draft PR. folder: works in a folder, ends with "finish". */
+export type FlowKind = 'git' | 'folder'
+
+/** How much happens before the work: direct does it, plan plans first, thorough clarifies and plans first. */
+export type Depth = 'direct' | 'plan' | 'thorough'
+
+export const DEPTHS: readonly Depth[] = ['direct', 'plan', 'thorough']
+
+export const isDepth = (v: unknown): v is Depth => DEPTHS.includes(v as Depth)
+
+export function planFor(depth: Depth): StepId[] {
+  if (depth === 'direct') return ['implement']
+  return depth === 'plan' ? ['spec', 'implement'] : [...STEP_IDS]
+}
+
+/** A Git project gets the full round, anything else is often a small task. */
+export const defaultDepth = (kind: FlowKind): Depth => (kind === 'git' ? 'thorough' : 'direct')
 
 /**
  * open: not started · running: the agent works · asking: the agent waits for an answer ·
@@ -36,6 +50,12 @@ export type Flow = {
   path: string
   branch: string
   position: FlowPosition
+  /** Absent in flows from before folders: git. */
+  kind?: FlowKind
+  /** The steps this flow runs, in order; absent: all three. Steps outside it stay open. */
+  plan?: StepId[]
+  /** Ardea's files, relative to `path`; absent: .ardea */
+  dir?: string
   steps: Record<StepId, StepState>
   prUrl?: string
   /** The PR link was written to the ticket. */
@@ -46,15 +66,32 @@ export type Flow = {
   createdAt: number
 }
 
-export function stepFile(id: StepId): string {
-  const info = STEPS.find((s) => s.id === id)
-  if (!info) throw new Error(`Unknown step: ${id}`)
-  return info.file
-}
+type FlowShape = Pick<Flow, 'kind' | 'plan' | 'dir'>
 
-export function nextStep(id: StepId): StepId | null {
-  const i = STEPS.findIndex((s) => s.id === id)
-  return STEPS[i + 1]?.id ?? null
+export const flowKind = (f: FlowShape): FlowKind => f.kind ?? 'git'
+
+export const flowPlan = (f: FlowShape): StepId[] => (f.plan?.length ? f.plan : [...STEP_IDS])
+
+export const flowDir = (f: FlowShape): string => f.dir ?? '.ardea'
+
+const GIT_FILES: Record<StepId, string> = { clarify: 'clarify.md', spec: 'spec.md', implement: 'implement.md' }
+const TASK_FILES: Record<StepId, string> = { clarify: 'clarify.md', spec: 'plan.md', implement: 'result.md' }
+
+/** A step's result file, relative to the flow's path. */
+export const stepFile = (f: FlowShape, id: StepId): string => `${flowDir(f)}/${(flowKind(f) === 'git' ? GIT_FILES : TASK_FILES)[id]}`
+
+export const ticketFilePath = (f: FlowShape): string => `${flowDir(f)}/ticket.md`
+
+/** The files of a flow that the panel may open. */
+export const flowFiles = (f: FlowShape): string[] => [ticketFilePath(f), ...STEP_IDS.map((id) => stepFile(f, id))]
+
+/** A ticket key as a folder name: ABC-12 stays, owner/repo#12 becomes owner-repo-12. */
+export const keyFolder = (key: string): string => key.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '') || 'ticket'
+
+export function nextStep(f: FlowShape, id: StepId): StepId | null {
+  const plan = flowPlan(f)
+  const i = plan.indexOf(id)
+  return i < 0 ? null : (plan[i + 1] ?? null)
 }
 
 export const isStep = (p: FlowPosition): p is StepId => p !== 'pr' && p !== 'done'
@@ -66,13 +103,16 @@ export function newFlow(input: {
   workspaceId: string
   path: string
   branch: string
+  kind?: FlowKind
+  plan?: StepId[]
+  dir?: string
   now: number
 }): Flow {
   const { now, ...rest } = input
   return {
     ...rest,
     createdAt: now,
-    position: 'clarify',
+    position: flowPlan(rest)[0],
     steps: { clarify: { status: 'open' }, spec: { status: 'open' }, implement: { status: 'open' } }
   }
 }
@@ -113,7 +153,7 @@ export function confirmStep(flow: Flow, now: number): Flow {
   const step = flow.steps[id]
   return {
     ...flow,
-    position: nextStep(id) ?? 'pr',
+    position: nextStep(flow, id) ?? 'pr',
     steps: { ...flow.steps, [id]: { ...step, status: 'confirmed', endedAt: step.endedAt ?? now } }
   }
 }
@@ -122,25 +162,35 @@ export function prCreated(flow: Flow, url: string): Flow {
   return { ...without(flow, 'error'), position: 'done', prUrl: url }
 }
 
+/** A flow without Git can be closed once the last step's result is there. */
+export function readyToClose(flow: Flow): boolean {
+  if (flowKind(flow) === 'git') return false
+  if (flow.position === 'pr' || flow.position === 'done') return true
+  const plan = flowPlan(flow)
+  return flow.position === plan[plan.length - 1] && flow.steps[flow.position].status === 'proposal'
+}
+
 /** Does the current step run in this terminal? Earlier steps no longer count. */
 export function stepForTerminal(flow: Flow, terminalId: string): StepId | null {
   if (!isStep(flow.position)) return null
   return flow.steps[flow.position].terminalId === terminalId ? flow.position : null
 }
 
-export type NeedsYou = { key: string; title: string; reason: 'pr' | 'asking' | 'proposal'; step?: StepId }
+/** `pr`: create the draft PR; `finish`: finish a folder flow. */
+export type NeedsYou = { key: string; title: string; kind: FlowKind; reason: 'pr' | 'finish' | 'asking' | 'proposal'; step?: StepId }
 
 /** What waits for the person right now. */
 export function needsYou(flows: readonly Flow[]): NeedsYou[] {
   const out: NeedsYou[] = []
   for (const f of flows) {
     if (f.position === 'done') continue
+    const kind = flowKind(f)
     if (f.position === 'pr') {
-      out.push({ key: f.key, title: f.title, reason: 'pr' })
+      out.push({ key: f.key, title: f.title, kind, reason: kind === 'git' ? 'pr' : 'finish' })
       continue
     }
     const status = f.steps[f.position].status
-    if (status === 'asking' || status === 'proposal') out.push({ key: f.key, title: f.title, reason: status, step: f.position })
+    if (status === 'asking' || status === 'proposal') out.push({ key: f.key, title: f.title, kind, reason: status, step: f.position })
   }
   return out
 }

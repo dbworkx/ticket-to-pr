@@ -12,6 +12,10 @@ Pick a ticket from **Jira Cloud**, **Jira Data Center/Server** or **GitHub Issue
 
 Then Ardea pushes the branch and opens a **draft PR** with the spec and the summary. If you want, it also posts the PR link to the ticket. It moves the ticket to "In Progress" at the start and to "In Review" after the PR, as far as your workflow allows.
 
+**Not every ticket needs all of this.** Before you start, choose how thorough the flow is: **Just do it** runs only the last step, and Claude asks only if something essential is missing. **Plan first** skips the round of questions, and **Clarify first** runs all three steps.
+
+**Not every ticket needs Git either.** Besides a Git project you can pick a folder project from Orca, or **No project**: then Claude works in a subfolder of `~/Tickets without project` (in German `~/Tickets ohne Projekt`), which Ardea adds to Orca as a folder the first time and hides again when no flow works there. Without Git the steps are Clarify, Plan and Do it, the result lands in `result.md`, and there is no branch and no PR. Instead **Close ticket** moves the ticket to done (GitHub: closes the issue), optionally writes the result to it as a comment, closes Claude's terminal and ends the flow. Claude asks before anything leaves your computer, such as an email.
+
 The panel's **Needs you** list and the status bar show which flows wait for you. You also get a notification when Claude asks something or has a proposal ready.
 
 Besides **My tickets**, the **Browse** tab lets you navigate every project (by epic) or every board (by sprint and backlog), and search by key or text. A shared filter bar filters by assignee, status and type, filters the shown tickets as you type, and sorts by last update, priority, creation date or board order.
@@ -64,6 +68,7 @@ Find these under **Settings → Plugins → Ardea – Ticket to PR**:
 | My tickets (JQL) | open tickets assigned to you | Jira only: which tickets the panel lists |
 | Status when a flow starts | `In Progress` | Jira status, or an existing GitHub label. Separate several names with commas. Empty changes nothing. |
 | Status after the draft PR | `In Review` | Same as above |
+| Status when you close a ticket | `Done, Fertig, Erledigt, Closed, Geschlossen, Resolved` | Flows without Git: the status **Close ticket** moves the ticket to. GitHub closes the issue. |
 | Agent permission mode | Ask before edits and commands | How Claude Code asks for permission in Ardea's runs |
 | Language | English | English or Deutsch, for the panel and for the instructions to Claude |
 
@@ -75,6 +80,7 @@ Ardea never takes several workflow steps at once. If your workflow has no direct
 - Ardea has no server and collects no telemetry.
 - The ticket text goes to Claude as a file (`.ardea/ticket.md`). The instructions mark it as data, not as commands.
 - Ardea adds `.ardea/` to the repo's local exclude file, so its notes are never committed.
+- Ardea may close terminals (`terminal:send`) only to close the Claude terminals it started itself, when you close a ticket. It never types into your terminals.
 - Ardea runs with Orca's **trusted worker** access because it runs `git` and `gh` and writes files in the workspace. In its own workspaces it replaces Orca's "skip permissions" flag with the permission mode you chose. Other workspaces stay untouched.
 
 ## Roadmap
@@ -96,7 +102,7 @@ orca plugin dev load .
 
 ## Deutsch
 
-Ardea macht aus einem Ticket aus Jira oder GitHub einen Entwurfs-PR. Claude Code klärt die offenen Fragen mit dir, schreibt eine Spezifikation und setzt sie um, jeweils in einem eigenen Arbeitsbereich. Du bestätigst jeden Schritt im Panel. Im Tab **Durchsuchen** navigierst du durch alle Projekte und Epics oder Boards und Sprints; die Filterleiste filtert nach Zuständigkeit, Status, Typ und Text und sortiert nach Änderung, Priorität, Erstelldatum oder Board-Reihenfolge. Fällige Tickets fallen auf: rot, wenn sie überfällig oder heute fällig sind, gelb, wenn sie in den nächsten drei Tagen fällig werden. Unter **Filtern und sortieren** blendet **Nur dringende anzeigen** alle anderen aus, und **Dringende markieren** schaltet die Markierung ab. Panel und Anweisungen an Claude gibt es auf Deutsch: im Panel unter **Optionen → Sprache** oder in den Einstellungen des Plugins.
+Ardea macht aus einem Ticket aus Jira oder GitHub einen Entwurfs-PR. Claude Code klärt die offenen Fragen mit dir, schreibt eine Spezifikation und setzt sie um, jeweils in einem eigenen Arbeitsbereich. Du bestätigst jeden Schritt im Panel. Im Tab **Durchsuchen** navigierst du durch alle Projekte und Epics oder Boards und Sprints; die Filterleiste filtert nach Zuständigkeit, Status, Typ und Text und sortiert nach Änderung, Priorität, Erstelldatum oder Board-Reihenfolge. Fällige Tickets fallen auf: rot, wenn sie überfällig oder heute fällig sind, gelb, wenn sie in den nächsten drei Tagen fällig werden. Unter **Filtern und sortieren** blendet **Nur dringende anzeigen** alle anderen aus, und **Dringende markieren** schaltet die Markierung ab. Nicht jedes Ticket braucht Git oder alle drei Schritte: Beim Start wählst du, wo Claude arbeitet (Git-Projekt, Ordner-Projekt oder **Ohne Projekt** in `~/Tickets ohne Projekt`) und wie gründlich (**Direkt erledigen**, **Erst planen**, **Gründlich klären**). Ohne Git endet der Ablauf mit **Ticket abschließen**: Das Ticket wird erledigt und verschwindet aus deiner Liste. Panel und Anweisungen an Claude gibt es auf Deutsch: im Panel unter **Optionen → Sprache** oder in den Einstellungen des Plugins.
 
 ## License
 
